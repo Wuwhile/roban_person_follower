@@ -127,10 +127,26 @@ class Follower:
     def unavailable(self, reason: str) -> Decision:
         return Decision("stop", reason)
 
+    def select_target(self, tracks: Sequence[Track], image_width: int) -> Optional[Track]:
+        if len(tracks) < 2:
+            return tracks[0] if tracks else None
+        center = image_width / 2
+        distances = [(abs((track.box[0] + track.box[2]) / 2 - center), track) for track in tracks]
+        distances.sort(key=lambda pair: pair[0])
+        distance, target = distances[0]
+        if distance <= center * self.settings.center_fraction and distance < distances[1][0]:
+            return target
+        return None
+
     def evaluate(self, tracks: Sequence[Track], image_width: int) -> Decision:
         target = next((track for track in tracks if track.track_id == self.track_id), None)
-        if target is None and len(tracks) == 1:
-            target = tracks[0]
+        if target is None:
+            if self.track_id is None:
+                target = self.select_target(tracks, image_width)
+            elif self.enabled:
+                if not tracks:
+                    self.track_id = None
+                return self.unavailable("target_lost")
         if not self.enabled:
             return Decision("stop", self.idle_reason, target)
         if target is None:

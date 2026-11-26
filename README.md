@@ -28,6 +28,8 @@ roslaunch roban_person_follower follower.launch
 
 在另一个已载入相同 Catkin 环境的机器人终端中执行命令。启动后默认待机，收到 `start` 才开始决策。`stop` 保留选中的目标 ID 并回到待命，`end` 释放目标。
 
+多人同框时，初次锁定优先选择画面中央 20% 宽度内、人体框中心最接近画面中心的一人。中央没有合适目标或与中心等距时停车。锁定后沿用同一轨迹。该轨迹丢失且画面中仍有人时停车，可用 `end`、`start` 重新选人。
+
 ```bash
 rostopic echo /person_follower/status
 rostopic pub -1 /person_follower/command std_msgs/String "data: 'start'"

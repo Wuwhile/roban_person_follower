@@ -91,6 +91,32 @@ class DecisionTest(unittest.TestCase):
         self.assertEqual(self.follower.evaluate([], 100).stop_reason, "target_lost")
         self.assertEqual(self.decide(track_id=1).target.track_id, 1)
 
+    def test_multiple_people_select_nearest_center_without_switching(self):
+        self.follower.command("start")
+        middle = Track(4, (42, 0, 54, 40), 1.8)
+        nearby = Track(6, (51, 0, 61, 40), 1.5)
+        side = Track(7, (70, 0, 90, 40), 1.4)
+        decision = self.follower.evaluate([side, nearby, middle], 100)
+        self.assertEqual((decision.action, decision.target.track_id), ("forward", 4))
+
+        moved = Track(4, (15, 0, 35, 40), 1.8)
+        decision = self.follower.evaluate([nearby, moved], 100)
+        self.assertEqual((decision.action, decision.target.track_id), ("turn_left", 4))
+        for _ in range(2):
+            self.assertEqual(self.follower.evaluate([nearby, side], 100).stop_reason, "target_lost")
+        self.follower.command("end")
+        self.follower.command("start")
+        self.assertEqual(self.follower.evaluate([nearby, side], 100).target, nearby)
+
+    def test_multiple_people_need_a_distinct_center_candidate(self):
+        self.follower.command("start")
+        left = Track(1, (10, 0, 30, 40), 1.8)
+        right = Track(2, (70, 0, 90, 40), 1.8)
+        self.assertEqual(self.follower.evaluate([left, right], 100).stop_reason, "ambiguous_target")
+        centered = Track(3, (40, 0, 60, 40), None)
+        decision = self.follower.evaluate([left, right, centered], 100)
+        self.assertEqual((decision.stop_reason, decision.target), ("invalid_depth", centered))
+
 
 class ImageTest(unittest.TestCase):
     def test_rgb_to_bgr_and_row_padding(self):
