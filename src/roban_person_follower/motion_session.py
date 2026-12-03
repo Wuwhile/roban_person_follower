@@ -26,6 +26,7 @@ class MotionSession:
         self.pose_since = 0
         self.pitch_checked_at = 0
         self.preparing_pitch = False
+        self.waiting_for_pitch_frame = False
         self.wait_since = None
         self.last_audit = 0
 
@@ -79,6 +80,7 @@ class MotionSession:
             return
         self.pose_since = self.clock()
         self.preparing_pitch = True
+        self.waiting_for_pitch_frame = False
         self.report("armed", "head", "setting_walk_pitch")
 
     def permit(self):
@@ -101,6 +103,7 @@ class MotionSession:
     def stop(self, reason):
         self.active = False
         self.preparing_pitch = False
+        self.waiting_for_pitch_frame = False
         self.report("stopping", reason=reason)
         try:
             self.device.close()
@@ -132,21 +135,28 @@ class MotionSession:
             return
 
         if self.preparing_pitch:
-            intent = self.initial_intent(now, sample)
-            if intent.action == "stop":
-                self.stop(intent.reason)
-            elif now >= self.pose_since + self.cfg.head_settle_s:
+            if now >= self.pose_since + self.cfg.head_settle_s:
                 self.device.confirm_head(0.0, self.cfg.neutral_tolerance_deg)
                 self.pitch_checked_at = self.clock()
                 self.preparing_pitch = False
+                self.waiting_for_pitch_frame = True
                 self.report("armed", "head", "walk_pitch_confirmed")
             return
 
-        if self.pitch_checked_at and sample is not None and sample.received <= self.pitch_checked_at:
-            intent = self.initial_intent(now, sample)
-            if intent.action == "stop":
-                self.stop(intent.reason)
-            return
+        if self.waiting_for_pitch_frame:
+            reason = "perception_timeout"
+            if sample is not None and sample.received > self.pitch_checked_at:
+                intent = self.initial_intent(now, sample)
+                reason = intent.reason
+                if intent.action != "stop":
+                    self.waiting_for_pitch_frame = False
+                elif reason == "too_close":
+                    self.stop(reason)
+                    return
+            if self.waiting_for_pitch_frame:
+                if now-self.pitch_checked_at >= self.cfg.perception_timeout_s:
+                    self.stop(reason)
+                return
 
         intent = self.policy.decide(now, sample, self.head)
         if intent.action == "stop":

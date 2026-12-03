@@ -213,6 +213,28 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(self.device.trace, ["claim", ("head", 0.0), "stop"])
         self.assertIn("head feedback unavailable", self.history[-1][2])
 
+    def test_pitch_transition_waits_for_valid_target_before_walking(self):
+        self.session.cfg = replace(self.cfg, walk_head_pitch_deg=13)
+        self.session.arm(once=True)
+        self.tick(.20, distance_m=None)
+        self.assertTrue(self.session.active)
+        self.tick(.31)
+        self.assertIn("head_confirmed", self.device.trace)
+        self.tick(.10)
+        self.assertNotIn("walking_ready", self.device.trace)
+        self.tick(.15, distance_m=2.)
+        self.assertIn("walking_ready", self.device.trace)
+        self.assertEqual(self.gears(), [])
+
+    def test_pitch_transition_stops_when_target_remains_invalid(self):
+        self.session.cfg = replace(self.cfg, walk_head_pitch_deg=13)
+        self.session.arm(once=True)
+        self.tick(.50, distance_m=None)
+        self.tick(.51)
+        self.assertEqual(self.history[-1][2], "target_or_depth_lost")
+        self.assertNotIn("walking_ready", self.device.trace)
+        self.assertEqual(self.gears(), [])
+
     def test_timeout_sends_no_gait(self):
         self.device.request = False
         self.entered_walking()
