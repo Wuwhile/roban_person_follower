@@ -102,7 +102,7 @@ rostopic pub -1 /person_follower/command std_msgs/String "data: 'start'"
 rostopic pub -1 /person_follower/motion_command std_msgs/String "data: 'arm_once'"
 ```
 
-`arm_once` 最多发一步，确认一个行走周期结束后自动停步并释放控制权。站稳后使用 `arm` 开始受监督连续跟随，会话受时限限制。`stop` 退出运动，`estop` 锁存软件急停，`reset_estop` 在 BodyHub 安全待机时解除锁存，操作员再单独启用。目标丢失、断流、障碍挡住或控制异常时停止并释放，回到待机后由操作员决定是否重新启用。
+`arm_once` 最多发一步，确认一个行走周期结束后自动停步并释放控制权。站稳后使用 `arm` 开始受监督跟随，会话受时限限制。开启 `continuous_forward` 时，直行根据 BodyHub 的步态请求补步，每次重新核对目标、距离和深度走廊。接近保持区间时先停止补步，等已发步态结束，再根据新读数判断是否需要单步微调。原地转向仍逐步确认。`stop` 退出运动，`estop` 锁存软件急停，`reset_estop` 在 BodyHub 安全待机时解除锁存，操作员再单独启用。目标丢失、断流、障碍挡住或控制异常时停止并释放，回到待机后由操作员决定是否重新启用。
 
 ```bash
 rostopic echo /person_follower/motion_status

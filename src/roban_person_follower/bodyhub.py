@@ -353,15 +353,21 @@ class BodyHub:
             self.gait_pub.publish(self.gait_type(data=[forward, 0.0, turn]))
             return sent
 
-    def gait_finished(self, since):
+    def gait_started(self, since):
+        return any(timestamp > since and moving for timestamp, moving in list(self.walking))
+
+    def gait_finished(self, since, *, after=None):
+        last_command = since if after is None else after
         moving = False
         for timestamp, value in list(self.walking):
             if timestamp <= since:
                 continue
             if value:
                 moving = True
-            elif moving:
+            elif moving and timestamp > last_command:
                 return True
+            else:
+                moving = False
         return False
 
     def stand(self):

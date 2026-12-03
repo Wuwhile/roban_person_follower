@@ -5,6 +5,9 @@ from .bodyhub import OWNER
 from .motion_policy import Corridor, FollowMotion
 
 
+FORWARD_BUFFER_STEPS = 2
+
+
 class MotionSession:
     """Serial motion worker; the ROS input thread can revoke permission at any time."""
 
@@ -23,6 +26,9 @@ class MotionSession:
         self.walking = False
         self.steps = 0
         self.step_since = None
+        self.forward_since = None
+        self.forward_commands = 0
+        self.forward_draining = False
         self.pose_since = 0
         self.pitch_checked_at = 0
         self.preparing_pitch = False
@@ -55,7 +61,7 @@ class MotionSession:
         self.active = True
         self.once = once
         self.until = now + self.cfg.trial_timeout_s
-        self.step_since = self.wait_since = None
+        self.clear_gait()
         self.head = 0.0
         self.walking = False
         self.pose_since = self.last_audit = self.clock()
@@ -113,8 +119,13 @@ class MotionSession:
             return
         self.fault = False
         self.walking = False
-        self.step_since = self.wait_since = None
+        self.clear_gait()
         self.report("estop" if reason == "estop" else "standby", reason=reason)
+
+    def clear_gait(self):
+        self.step_since = self.wait_since = self.forward_since = None
+        self.forward_commands = 0
+        self.forward_draining = False
 
     def tick(self):
         if not self.active:
@@ -172,9 +183,11 @@ class MotionSession:
             if not sample.corridor.visible:
                 self.stop("forward_coverage_lost")
                 return
+            if self.forward_since is not None:
+                self.update_forward_stream(now, sample, intent)
+                return
             if self.device.gait_finished(self.step_since):
-                self.step_since = None
-                self.wait_since = None
+                self.clear_gait()
                 self.report("armed", "step_complete")
                 if self.once:
                     self.stop("single_step_complete")
@@ -212,9 +225,35 @@ class MotionSession:
             self.report("armed", "walking_ready")
             return
 
+        stream = self.cfg.continuous_forward and not self.once and self.has_forward_room(sample, intent)
+        self.send_gait(now, intent, stream)
+
+    def has_forward_room(self, sample, intent):
+        # Leave room for footsteps already accepted by the controller near the hold band.
+        return (intent.action == "forward"
+                and sample.distance_m > self.far_m + FORWARD_BUFFER_STEPS * self.cfg.forward_step_m)
+
+    def update_forward_stream(self, now, sample, intent):
+        if self.device.gait_finished(self.forward_since, after=self.step_since):
+            self.clear_gait()
+            self.report("armed", "step_complete")
+            return
+        if now - self.step_since > self.cfg.step_timeout_s:
+            self.stop("walking_feedback_timeout")
+            return
+        if not self.has_forward_room(sample, intent):
+            self.forward_draining = True
+        if self.forward_draining:
+            return
+        if (self.forward_commands >= FORWARD_BUFFER_STEPS
+                and not self.device.gait_started(self.forward_since)):
+            return
+        self.send_gait(now, intent, stream=True)
+
+    def send_gait(self, now, intent, stream):
         if self.wait_since is None:
             self.wait_since = now
-        elif now-self.wait_since > self.cfg.request_timeout_s:
+        elif self.step_since is None and now-self.wait_since > self.cfg.request_timeout_s:
             self.stop("gait_request_timeout")
             return
         forward = intent.value if intent.action == "forward" else 0.0
@@ -226,10 +265,21 @@ class MotionSession:
                 return False
             if not latest.corridor.visible or latest.corridor.blocked:
                 return False
-            return self.policy.decide(self.clock(), latest, self.head) == intent
+            if self.policy.decide(self.clock(), latest, self.head) != intent:
+                return False
+            if stream:
+                return self.has_forward_room(latest, intent) and (
+                    self.forward_since is None
+                    or not self.device.gait_finished(self.forward_since, after=self.step_since)
+                )
+            return True
 
         sent = self.device.gait(forward, turn, self.cfg.request_max_age_s, authorize, self.command_lock)
         if sent is not None:
             self.step_since = sent
+            if stream:
+                if self.forward_since is None:
+                    self.forward_since = sent
+                self.forward_commands += 1
             self.steps += 1
             self.report("armed", intent.action, str(intent.value))

@@ -35,9 +35,13 @@ class MotionSettings:
     trial_timeout_s: float = 75.0
     camera_lateral_m: float = 0.0
     walk_head_pitch_deg: float = 0.0
+    continuous_forward: bool = True
 
     def __post_init__(self):
-        if not all(type(value) in (int, float) and isfinite(value) for value in vars(self).values()):
+        if type(self.continuous_forward) is not bool:
+            raise ValueError("continuous_forward must be a boolean")
+        if not all(type(value) in (int, float) and isfinite(value)
+                   for name, value in vars(self).items() if name != "continuous_forward"):
             raise ValueError("Motion parameters must be finite numbers")
         if self.head_yaw_sign not in (-1, 1) or self.gait_yaw_sign not in (-1, 1):
             raise ValueError("Yaw signs must be -1 or 1")

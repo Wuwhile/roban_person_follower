@@ -73,6 +73,7 @@ class MockDevice:
         self.clock = clock
         self.trace = []
         self.done = False
+        self.started = True
         self.request = True
         self.before_gait = lambda: None
         self.stop_error = False
@@ -116,7 +117,10 @@ class MockDevice:
                 return self.clock()
         return None
 
-    def gait_finished(self, start):
+    def gait_started(self, start):
+        return self.started
+
+    def gait_finished(self, start, *, after=None):
         return self.done
 
     def stand(self):
@@ -274,12 +278,48 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(self.history[-1][2], "walking_feedback_timeout")
         self.assertEqual(len(self.gears()), 1)
 
+    def test_continuous_forward_replenishes_and_drains_before_standing(self):
+        self.entered_walking()
+        self.tick(.5)
+        self.tick(.5)
+        self.assertEqual(self.gears(), [("gait", .02, 0)] * 2)
+        self.tick(.5, distance_m=1.72)
+        self.tick(.5, distance_m=2.0)
+        self.assertEqual(len(self.gears()), 2)
+        self.assertNotIn("stand", self.device.trace)
+        self.device.done = True
+        self.tick(.5, distance_m=1.68)
+        self.tick(.1)
+        self.assertIn("stand", self.device.trace)
+
+    def test_continuous_forward_limits_startup_without_walking_feedback(self):
+        self.device.started = False
+        self.entered_walking()
+        self.tick(.5)
+        self.tick(.1)
+        self.tick(.1)
+        self.assertEqual(len(self.gears()), 2)
+        self.device.started = True
+        self.tick(.1)
+        self.assertEqual(len(self.gears()), 3)
+
+    def test_near_target_keeps_a_single_pending_step(self):
+        self.sample = replace(self.sample, distance_m=1.72)
+        self.entered_walking()
+        self.tick(.5)
+        self.tick(.5)
+        self.assertEqual(self.gears(), [("gait", .02, 0)])
+
     def test_transport_feedback_must_contain_ordered_motion_edges(self):
         hub = object.__new__(BodyHub)
         hub.walking = [(9.9,True), (10.01,False), (10.02,True)]
         self.assertFalse(hub.gait_finished(10))
         hub.walking.append((10.04,False))
         self.assertTrue(hub.gait_finished(10))
+        self.assertTrue(hub.gait_started(10))
+        self.assertFalse(hub.gait_finished(10, after=10.05))
+        hub.walking.extend([(10.06,True), (10.07,False)])
+        self.assertTrue(hub.gait_finished(10, after=10.05))
 
     def test_pitch_drift_in_hardware_feedback_blocks_gait(self):
         hub = object.__new__(BodyHub)

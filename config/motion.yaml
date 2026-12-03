@@ -9,6 +9,7 @@ walk_head_pitch_deg: 0.0
 head_yaw_sign: 1
 gait_yaw_sign: 1
 forward_step_m: 0.02
+continuous_forward: true
 turn_step_deg: 4.0
 corridor_half_width_m: 0.23
 coverage_near_m: 0.65
