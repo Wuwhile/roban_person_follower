@@ -132,6 +132,8 @@ rostopic pub -1 /person_follower/motion_command std_msgs/String "data: 'arm_once
 
 `forward_yaw_max_deg` 控制连续前进中每步的弧线纠偏上限，示例配置为 `0.0`。启用时，超过 2° 的小幅目标偏角会让后续步态同时包含前进量和有限转角，BodyHub 根据两者规划左右脚落点。当相邻步之间的偏角向同一侧持续扩大时，提前加大下一步的有限转角。发步之前用最新感知核对偏角和深度走廊。建议用 `1.0` 度上限先验证弧线步态，再决定现场配置。
 
+设置 `approach_step_m` 可在目标接近保持区间时缩短前进步长。例如前进步长设为 2 厘米、接近步长设为 1 厘米时，距保持区间上限 12 厘米以内切换至短步。此时目标短暂远离仍采用短步，直到超过 18 厘米再恢复正常步长。停车时仍按正常步长为已接收的步态保留余量。
+
 ```bash
 rostopic echo /person_follower/motion_status
 rostopic pub -1 /person_follower/motion_command std_msgs/String "data: 'arm'"

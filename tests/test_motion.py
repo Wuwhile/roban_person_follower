@@ -367,6 +367,16 @@ class SessionTest(unittest.TestCase):
             ("gait", .02, 0), ("gait", .02, 0), ("gait", .02, 1.75), ("gait", .02, -.75),
         ])
 
+    def test_continuous_forward_shortens_approach_before_draining(self):
+        self.session.cfg = replace(self.cfg, approach_step_m=.01)
+        self.entered_walking()
+        self.tick(.5)
+        self.tick(.5, distance_m=1.80)
+        self.tick(.5, distance_m=1.85)
+        self.tick(.5, distance_m=1.73)
+        self.assertEqual(self.gears(), [("gait", .02, 0), ("gait", .01, 0), ("gait", .01, 0)])
+        self.assertTrue(self.session.forward_draining)
+
     def test_transport_feedback_must_contain_ordered_motion_edges(self):
         hub = object.__new__(BodyHub)
         hub.walking = [(9.9,True), (10.01,False), (10.02,True)]

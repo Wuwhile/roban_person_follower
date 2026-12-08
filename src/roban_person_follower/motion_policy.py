@@ -27,6 +27,7 @@ class MotionSettings:
     yaw_tolerance_deg: float = 8.0
     turn_delay_s: float = 0.85
     forward_step_m: float = 0.02
+    approach_step_m: float = 0.0
     forward_yaw_max_deg: float = 0.0
     turn_step_deg: float = 4.0
     perception_timeout_s: float = 0.5
@@ -60,6 +61,7 @@ class MotionSettings:
                 and type(self.obstacle_pixels) is int and self.obstacle_pixels >= 4):
             raise ValueError("Invalid obstacle or camera geometry")
         if not (0 < self.forward_step_m <= 0.05 and 0 < self.turn_step_deg <= 8
+                and (self.approach_step_m == 0.0 or 0.005 <= self.approach_step_m <= self.forward_step_m)
                 and 0 <= self.forward_yaw_max_deg <= 3
                 and 0 < self.head_step_deg <= self.head_limit_deg <= 25
                 and 0 < self.neutral_tolerance_deg <= 3
@@ -172,6 +174,7 @@ class FollowMotion:
         self.far_m = far_m
         self.off_center_since = None
         self.off_center_side = None
+        self.short_approach = False
 
     def decide(self, now, sample, head_deg):
         cfg = self.settings
@@ -212,5 +215,11 @@ class FollowMotion:
                 return Intent("stop", reason="forward_coverage_lost")
             if side:
                 return Intent("turn", side*cfg.turn_step_deg)
+            if cfg.approach_step_m:
+                # Use the wider exit band to avoid switching stride with walking-related depth changes.
+                buffer_steps = 9 if self.short_approach else 6
+                self.short_approach = sample.distance_m <= self.far_m + buffer_steps * cfg.forward_step_m
+                if self.short_approach:
+                    return Intent("forward", cfg.approach_step_m)
             return Intent("forward", cfg.forward_step_m)
         return Intent("hold", reason="distance_band")
