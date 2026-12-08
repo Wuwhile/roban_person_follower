@@ -1,0 +1,8 @@
+<launch>
+  <arg name="port" default="8090"/>
+  <node pkg="roban_person_follower" type="dashboard_node.py" name="dashboard"
+        ns="person_follower" output="screen">
+    <param name="port" type="int" value="$(arg port)"/>
+    <param name="asset_dir" value="$(find roban_person_follower)/web"/>
+  </node>
+</launch>

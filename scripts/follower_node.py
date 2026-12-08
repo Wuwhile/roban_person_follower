@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 import json
 from pathlib import Path
 from threading import Event, Lock, Thread
@@ -17,6 +17,7 @@ from roban_person_follower.detector import PersonDetector
 from roban_person_follower.image import decode_image
 from roban_person_follower.model import default_model_path, ros_data_dir
 from roban_person_follower.msg import Status, Target
+from roban_person_follower.srv import SetDistanceBand, SetDistanceBandResponse
 from roban_person_follower.run_log import RunLog
 from roban_person_follower.tracker import PersonTracker
 from roban_person_follower.watchdog import FrameWatchdog
@@ -98,12 +99,26 @@ class FollowerNode:
                 )
                 self.sync.registerCallback(self.receive_pair)
                 self.command_sub = rospy.Subscriber("command", String, self.receive_command, queue_size=10)
+                self.distance_service = rospy.Service("set_distance_band", SetDistanceBand, self.set_distance_band)
                 if self.mode == "live":
                     self.motion_sub = rospy.Subscriber("motion_status", String, self.receive_motion, queue_size=2)
         except Exception:
             self.log.close()
             raise
         rospy.loginfo("Follower perception mode=%s. Run log: %s", self.mode, self.log.path)
+
+    def set_distance_band(self, request):
+        with self.lock:
+            if self.closed.is_set():
+                return SetDistanceBandResponse(False, "follower_unavailable")
+            try:
+                settings = replace(self.settings, near_m=request.near_m, far_m=request.far_m)
+            except ValueError:
+                return SetDistanceBandResponse(False, "invalid_distance_band")
+            if settings != self.settings:
+                self.settings = self.follower.settings = settings
+                self.publish("distance_band", Decision("stop", "distance_band_changed"))
+            return SetDistanceBandResponse(True, "")
 
     def receive_motion(self, message):
         try:
@@ -203,6 +218,8 @@ class FollowerNode:
             decision=decision.action,
             stop_reason=decision.stop_reason,
             latency_ms=latency,
+            near_m=self.settings.near_m,
+            far_m=self.settings.far_m,
         ))
         self.target_pub.publish(Target(
             header=header,

@@ -6,6 +6,8 @@
   <arg name="enable_motion" default="false"/>
   <arg name="motion_profile" default="$(find roban_person_follower)/config/motion.yaml"/>
   <arg name="motion_state_dir" default=""/>
+  <arg name="dashboard" default="false"/>
+  <arg name="dashboard_port" default="8090"/>
   <arg name="color_image" default="/camera/color/image_raw"/>
   <arg name="color_info" default="/camera/color/camera_info"/>
   <arg name="depth_image" default="/camera/depth/image_rect_raw"/>
@@ -51,4 +53,7 @@
       <param name="log_dir" type="str" value="$(arg log_dir)"/>
     </node>
   </group>
+  <include if="$(arg dashboard)" file="$(find roban_person_follower)/launch/dashboard.launch">
+    <arg name="port" value="$(arg dashboard_port)"/>
+  </include>
 </launch>

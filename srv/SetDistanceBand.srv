@@ -1,0 +1,5 @@
+float64 near_m
+float64 far_m
+---
+bool success
+string message

@@ -40,6 +40,7 @@ class MotionNode:
         self.lock = RLock()
         self.queue = deque()
         self.revoked = ""
+        self.pending_band = None
         self.sample = None
         self.follower_enabled = False
         self.camera = None
@@ -96,6 +97,27 @@ class MotionNode:
             self.follower_enabled = msg.enabled and msg.stop_reason not in (
                 "frame_timeout", "inference_error", "invalid_frame",
             )
+            band = (msg.near_m, msg.far_m)
+            if (all(isfinite(value) for value in band) and 0 < band[0] < band[1]
+                    and band != (self.pending_band or (self.near, self.far))):
+                self.pending_band = band
+                self.revoked = self.revoked or "distance_band_changed"
+                self.queue = deque(command for command in self.queue if command not in ("arm", "arm_once"))
+
+    def apply_distance_band(self):
+        with self.lock:
+            if self.pending_band is None:
+                return
+            self.near, self.far = self.pending_band
+            self.pending_band = None
+        if self.session:
+            if self.session.active:
+                self.session.stop("distance_band_changed")
+            self.session.near_m, self.session.far_m = self.near, self.far
+        self.preview = FollowMotion(self.cfg, self.near, self.far)
+        with self.lock:
+            if self.pending_band is None and self.revoked == "distance_band_changed":
+                self.revoked = ""
 
     def receive_follower_command(self, msg):
         value = msg.data.strip().lower()
@@ -208,7 +230,7 @@ class MotionNode:
                         else "hardware_disabled", 0)
         else:
             with self.lock:
-                if self.estop or any(item in ("stop", "estop") for item in self.queue):
+                if self.estop or self.pending_band is not None or any(item in ("stop", "estop") for item in self.queue):
                     return
                 self.revoked = ""
             self.session.arm(value == "arm_once")
@@ -223,6 +245,7 @@ class MotionNode:
     def run(self):
         try:
             while not rospy.is_shutdown():
+                self.apply_distance_band()
                 with self.lock:
                     value = self.queue.popleft() if self.queue else None
                 if value:

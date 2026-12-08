@@ -1,0 +1,74 @@
+import http.client
+import json
+from pathlib import Path
+from threading import Thread
+import unittest
+
+from roban_person_follower.dashboard_http import DashboardServer
+
+
+class TestDashboard(unittest.TestCase):
+    def setUp(self):
+        self.band = (1.3, 1.7)
+        self.commands = []
+        self.server = DashboardServer(0, Path(__file__).resolve().parents[1] / "web", self)
+        self.thread = Thread(target=self.server.serve_forever, kwargs={"poll_interval": .02})
+        self.thread.start()
+        self.addCleanup(self.close)
+
+    def close(self):
+        self.server.shutdown()
+        self.thread.join()
+        self.server.server_close()
+
+    def snapshot(self):
+        return {"online": True, "status": {"near_m": self.band[0], "far_m": self.band[1]}}
+
+    def set_distance(self, near, far):
+        self.band = (near, far)
+        return True, ""
+
+    def tracking(self, command):
+        self.commands.append(command)
+        return True, ""
+
+    def next_image(self, last):
+        return (1, b"fixture-jpeg") if last == 0 else None
+
+    def request(self, method, path, value=None, headers=None):
+        client = http.client.HTTPConnection("127.0.0.1", self.server.server_port, timeout=3)
+        try:
+            options = dict(headers or {})
+            if value is not None:
+                options["Content-Type"] = "application/json"
+            client.request(method, path, json.dumps(value) if value is not None else None, options)
+            response = client.getresponse()
+            return response.status, response.getheader("Content-Type"), response.read()
+        finally:
+            client.close()
+
+    def test_page_and_annotated_video_route(self):
+        self.assertIn("实时视觉".encode(), self.request("GET", "/")[2])
+        status, mime, content = self.request("GET", "/video.mjpg")
+        self.assertEqual(status, 200)
+        self.assertIn("multipart/x-mixed-replace", mime)
+        self.assertIn(b"Content-Type: image/jpeg\r\n", content)
+        self.assertIn(b"fixture-jpeg", content)
+
+    def test_distance_update_and_reflected_status(self):
+        status, _, content = self.request("POST", "/api/distance", {"near_m": .95, "far_m": 1.08})
+        self.assertEqual(status, 200)
+        self.assertTrue(json.loads(content)["ok"])
+        self.assertEqual(json.loads(self.request("GET", "/api/status")[2])["status"],
+                         {"near_m": .95, "far_m": 1.08})
+        for near, far in ((1.5, 1.0), (False, 1.2), (float("nan"), 1.2)):
+            self.assertEqual(self.request("POST", "/api/distance", {"near_m": near, "far_m": far})[0], 400)
+        self.assertEqual(self.band, (.95, 1.08))
+
+    def test_write_routes_reject_foreign_origin_and_motion_arm(self):
+        self.assertEqual(self.request("GET", "/", headers={"Host": "external.example"})[0], 403)
+        self.assertEqual(self.request("POST", "/api/tracking", {"command": "start"},
+                                      {"Origin": "http://external.example"})[0], 403)
+        self.assertEqual(self.request("POST", "/api/tracking", {"command": "arm"})[0], 400)
+        self.assertEqual(self.request("POST", "/api/tracking", {"command": "stop"})[0], 200)
+        self.assertEqual(self.commands, ["stop"])

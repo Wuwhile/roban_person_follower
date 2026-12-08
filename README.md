@@ -116,6 +116,23 @@ rostopic pub -1 /person_follower/motion_command std_msgs/String "data: 'reset_es
 
 运动会话临时暂停该机现有的五个步态发布进程，语音、SLAM 和遥控在窗口内也暂停。确认 BodyHub 释放控制权后恢复，观察流可继续运行。改变步态发布拓扑后，应重新核对控制权方案。若监督进程异常退出，在现场确认停稳、BodyHub 已回到未认领的 `preReady`，再用 `rosrun roban_person_follower supervised_motion_node.py --recover-sources` 根据日志核对进程标识并恢复。
 
+## 网页控制台
+
+构建并加载 Catkin 工作空间后，可以随跟随节点启动控制台，或为已运行的新版跟随节点单独启动控制台。
+
+```bash
+roslaunch roban_person_follower follower.launch dashboard:=true
+roslaunch roban_person_follower dashboard.launch
+```
+
+两条命令任选其一。第一条默认使用观察模式。真机已有跟随节点时使用第二条，避免重复启动同名节点。控制台只监听 Roban 本机 `127.0.0.1:8090`。在自己的电脑建立 SSH 隧道，再打开 [Roban 控制台](http://127.0.0.1:8090/)。
+
+```bash
+ssh -N -L 8090:127.0.0.1:8090 lemon@ROBAN_IP
+```
+
+网页展示带标注的相机流、目标距离和轨迹、感知延迟、决策和步态状态。停车下限与前进上限之间为保持区间。可点击「约 1 米」填入 `0.95–1.08 m`，再应用到本次运行。应用新距离会结束当前运动会话，之后须按现有现场流程重新启用。重启时从跟随节点的启动参数重新加载距离。网页的「开始识别」用于感知和决策，步态授权仍由受监督的 ROS 接口处理。
+
 ## 本地验证
 
 在源码根目录执行。普通单元测试使用合成输入。从环境变量提供官方权重和一张含人体的照片后，同一套测试会额外运行真实 CPU 推理。`ROBAN_TEST_MODEL` 和 `ROBAN_TEST_IMAGE` 均可使用绝对路径。运行本地测试需要 NumPy、SciPy、OpenCV 与 ONNX Runtime。

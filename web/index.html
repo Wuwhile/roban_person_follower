@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Roban 跟随控制台</title>
+  <link rel="stylesheet" href="/app.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="top-inner">
+      <h1><i class="brand-mark" aria-hidden="true"></i> Roban <span>跟随控制台</span></h1>
+      <div class="connection" id="connection" role="status">
+        <span class="dot"></span><span id="connection-label">等待连接</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="workspace">
+    <div class="monitor">
+      <section class="panel camera" aria-labelledby="camera-heading">
+        <div class="panel-header">
+          <div>
+            <h2 id="camera-heading">实时视觉</h2>
+            <div class="legend">
+              <span><i class="legend-active"></i> 当前目标</span>
+              <span><i class="legend-person"></i> 其他人体</span>
+            </div>
+          </div>
+          <span class="tag" id="mode">等待数据</span>
+        </div>
+        <div class="view">
+          <div class="camera-placeholder" id="camera-placeholder">
+            <div class="focus-mark" aria-hidden="true"></div>
+            <p>等待相机画面</p>
+          </div>
+          <img id="camera" alt="机器人实时相机画面，包含人体框、距离和决策" hidden>
+        </div>
+      </section>
+
+      <section class="panel" aria-label="视觉状态">
+        <dl class="metrics">
+          <div><dt>目标距离</dt><dd id="distance">—</dd></div>
+          <div><dt>轨迹 ID</dt><dd id="track">—</dd></div>
+          <div><dt>感知延迟</dt><dd id="latency">—</dd></div>
+        </dl>
+      </section>
+    </div>
+
+    <aside class="controls">
+      <section class="panel" aria-labelledby="distance-heading">
+        <div class="panel-header">
+          <h2 id="distance-heading">跟随距离</h2>
+          <span class="tag applied" id="applied-band">—</span>
+        </div>
+        <form id="distance-form">
+          <div class="limits">
+            <label>停车下限<span class="input"><input id="near" type="number" inputmode="decimal" min="0.01" step="0.01" required><span>m</span></span></label>
+            <label>前进上限<span class="input"><input id="far" type="number" inputmode="decimal" min="0.02" step="0.01" required><span>m</span></span></label>
+          </div>
+          <div class="range" aria-label="低于下限停车，在区间内保持，高于上限前进">
+            <span>停车</span><span>保持</span><span>前进</span>
+          </div>
+          <div class="preset">
+            <button class="quiet" type="button" data-near="0.95" data-far="1.08">约 1 米</button>
+            <button class="quiet" type="button" data-near="1.30" data-far="1.70">约 1.5 米</button>
+          </div>
+          <button id="save" class="primary" type="submit" disabled>应用距离</button>
+          <p id="settings-feedback" class="feedback" role="status"></p>
+        </form>
+      </section>
+
+      <section class="panel decisions" aria-labelledby="decision-heading">
+        <div class="panel-header">
+          <h2 id="decision-heading">当前状态</h2>
+          <span class="tag" id="decision">—</span>
+        </div>
+        <dl class="details">
+          <div><dt>人体跟踪</dt><dd id="tracking">—</dd></div>
+          <div><dt>停车原因</dt><dd id="stop-reason">—</dd></div>
+          <div><dt>步态状态</dt><dd id="motion">—</dd></div>
+          <div><dt>已发步态</dt><dd id="steps">—</dd></div>
+        </dl>
+        <div class="actions">
+          <button class="quiet" data-command="start" disabled>开始识别</button>
+          <button class="quiet stop" data-command="stop" disabled>停止</button>
+          <button class="quiet" data-command="end" disabled>释放目标</button>
+        </div>
+        <p id="tracking-feedback" class="feedback" role="status"></p>
+      </section>
+    </aside>
+  </main>
+</body>
+</html>
