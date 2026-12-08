@@ -1,0 +1,45 @@
+--- a/src/BodyHubNode.cpp
++++ b/src/BodyHubNode.cpp
+@@ -3,6 +3,7 @@
+ #include "imuData.h"
+ #include "std_msgs/String.h"
+ #include "std_msgs/Int8.h"
++#include "std_msgs/Int32MultiArray.h"
+ 
+ #include <cmath>
+ 
+@@ -126,6 +127,7 @@
+ 
+ //话题
+ ros::Publisher WalkingStatusPub;
++ros::Publisher WalkingFsrByIdPub;
+ ros::Publisher jointPosTargetPub;
+ ros::Publisher jointPosMeasurePub;
+ ros::Publisher jointVelTargetPub;
+@@ -310,6 +312,17 @@
+                          bulkReadData);
+     if (result == false) {
+       return false;
++    }
++
++    if (WalkingFsrByIdPub.getNumSubscribers() > 0) {
++      std_msgs::Int32MultiArray sample;
++      sample.data.reserve(2 * (FSR_ADDR_LEN + 1));
++      for (uint16_t sensor = 0; sensor < 2; ++sensor) {
++        const auto *values = bulkReadData + sensor * FSR_ADDR_LEN;
++        sample.data.push_back(bulkReadID[sensor]);
++        sample.data.insert(sample.data.end(), values, values + FSR_ADDR_LEN);
++      }
++      WalkingFsrByIdPub.publish(sample);
+     }
+ 
+     // uint8_t startAddr = BASE_BOARD_ADDR;
+@@ -2781,6 +2794,8 @@
+ 
+   WalkingStatusPub = nh.advertise<std_msgs::Float64>(
+       "/MediumSize/BodyHub/WalkingStatus", 1000);
++  WalkingFsrByIdPub = nh.advertise<std_msgs::Int32MultiArray>(
++      "/MediumSize/BodyHub/WalkingFsrById", 1);
+   /***walking***walking***walking***/
+ 
+   ik_state_pub = nh.advertise<std_msgs::Int8>("/IK/state", 1000);

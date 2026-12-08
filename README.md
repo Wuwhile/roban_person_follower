@@ -92,6 +92,18 @@ git apply --check /absolute/path/roban_person_follower/deploy/bodyhub-follow-pit
 
 部署补丁前保留原厂二进制及启动配置。先取走廊空场和软障碍样本，验证工作俯角和进入行走姿态后的视野，再核对人体测距和跟随决策。现场通过后才把 `field_calibrated` 设为 `true`。
 
+### 足压与支撑侧排查
+
+在原厂 BodyHub 源码或已应用保角补丁的源码上，可以叠加 [足压记录补丁](deploy/bodyhub-walking-fsr-trace.patch)。构建前用 `git apply --check` 检查补丁。运行时有订阅者才发布 `/MediumSize/BodyHub/WalkingFsrById`，每组格式为 `[传感器 ID, 通道 0, 通道 1, 通道 2, 通道 3]`。数据取自行走期间原有的一次足压读取，左右映射和步态控制沿用原厂行为。
+
+```bash
+rosbag record -O foot-pressure-trace.bag \
+  /MediumSize/BodyHub/WalkingFsrById /stepPhase /contactState /gaitCommand \
+  /MediumSize/BodyHub/WalkingStatus
+```
+
+用固定机位的脚部录像确认实体支撑脚，再对照同一时刻的原始 ID 和接触状态。单脚接触标签反映驱动的当前映射，原始 ID 记录可用于核对实体对应关系。
+
 ### 启停与验收
 
 在机器人端结束同名观察 launch 后，以现场配置启动受监督 `live`。SSH 断开不应结束监督节点，部署时优先使用现场可持续监控的终端或会话。
