@@ -7,6 +7,7 @@ from .motion_policy import Corridor, FollowMotion
 
 
 FORWARD_BUFFER_STEPS = 2
+FORWARD_STEERING_LOOKAHEAD_S = 0.5
 
 
 class MotionSession:
@@ -30,6 +31,7 @@ class MotionSession:
         self.step_is_turn = False
         self.forward_since = None
         self.forward_commands = 0
+        self.forward_bearing = None
         self.forward_draining = False
         self.pose_since = 0
         self.pitch_checked_at = 0
@@ -128,6 +130,7 @@ class MotionSession:
         self.step_since = self.wait_since = self.forward_since = None
         self.step_is_turn = False
         self.forward_commands = 0
+        self.forward_bearing = None
         self.forward_draining = False
 
     def tick(self):
@@ -260,8 +263,16 @@ class MotionSession:
 
     def forward_yaw(self, sample):
         bearing = sample.bearing_deg + self.head
-        # Leave small bearing errors alone and limit how much each new footstep can steer.
-        correction = min(self.cfg.forward_yaw_max_deg, max(0.0, abs(bearing) - 2.0) * 0.5)
+        error = abs(bearing)
+        previous = self.forward_bearing
+        if self.cfg.forward_yaw_max_deg and error > 2 and previous is not None:
+            stamp, previous_bearing = previous
+            elapsed = sample.received - stamp
+            if 0.25 <= elapsed <= 1.0 and bearing * previous_bearing > 0:
+                # Respond to error growing over a step. Ignore a reversal from body sway.
+                growth = max(0.0, error - abs(previous_bearing))
+                error += min(4.0, FORWARD_STEERING_LOOKAHEAD_S * growth / elapsed)
+        correction = min(self.cfg.forward_yaw_max_deg, max(0.0, error - 2.0) * 0.5)
         return round(copysign(correction, bearing) * self.cfg.gait_yaw_sign, 2)
 
     def send_gait(self, now, sample, intent, stream):
@@ -301,6 +312,9 @@ class MotionSession:
                 if self.forward_since is None:
                     self.forward_since = sent
                 self.forward_commands += 1
+                if self.cfg.forward_yaw_max_deg and (self.forward_bearing is None or
+                        sample.received - self.forward_bearing[0] >= 0.25):
+                    self.forward_bearing = (sample.received, sample.bearing_deg + self.head)
             self.steps += 1
             detail = f"{forward} m, {turn:+.2f} deg" if stream and turn else str(intent.value)
             self.report("armed", intent.action, detail)

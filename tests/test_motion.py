@@ -356,6 +356,17 @@ class SessionTest(unittest.TestCase):
         self.tick(.5, bearing_deg=5)
         self.assertEqual(self.gears(), [])
 
+    def test_arc_steering_leads_growing_error_at_footstep_cadence(self):
+        self.session.cfg = replace(self.cfg, forward_yaw_max_deg=2.0)
+        self.entered_walking()
+        self.tick(.5, bearing_deg=1.5)
+        self.tick(.05, bearing_deg=1.6)
+        self.tick(.45, bearing_deg=3.5)
+        self.tick(.5, bearing_deg=-3.5)
+        self.assertEqual(self.gears(), [
+            ("gait", .02, 0), ("gait", .02, 0), ("gait", .02, 1.75), ("gait", .02, -.75),
+        ])
+
     def test_transport_feedback_must_contain_ordered_motion_edges(self):
         hub = object.__new__(BodyHub)
         hub.walking = [(9.9,True), (10.01,False), (10.02,True)]

@@ -130,7 +130,7 @@ rostopic pub -1 /person_follower/motion_command std_msgs/String "data: 'arm_once
 
 示例运动配置用 `head_tracking: false` 保持头部偏航归中，俯仰使用行走配置。目标偏角超过 `yaw_tolerance_deg`（示例为 6°）时停止补步，等待当前步态结束。偏角持续 `turn_delay_s` 后，以 `turn_step_deg`（示例为 4°）转向。每次转向结束后，等待姿态稳定并用新图像决定是否继续前进。进入保持区间后站定。使用头部先跟踪的场地配置可设 `head_tracking: true`。
 
-`forward_yaw_max_deg` 控制连续前进中每步的弧线纠偏上限，示例配置为 `0.0`。启用时，超过 2° 的小幅目标偏角会让后续步态同时包含前进量和有限转角，BodyHub 根据两者规划左右脚落点。发步之前用最新感知核对偏角和深度走廊。建议用 `1.0` 度上限先验证弧线步态，再决定现场配置。
+`forward_yaw_max_deg` 控制连续前进中每步的弧线纠偏上限，示例配置为 `0.0`。启用时，超过 2° 的小幅目标偏角会让后续步态同时包含前进量和有限转角，BodyHub 根据两者规划左右脚落点。当相邻步之间的偏角向同一侧持续扩大时，提前加大下一步的有限转角。发步之前用最新感知核对偏角和深度走廊。建议用 `1.0` 度上限先验证弧线步态，再决定现场配置。
 
 ```bash
 rostopic echo /person_follower/motion_status
