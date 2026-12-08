@@ -67,6 +67,15 @@ class PolicyTest(unittest.TestCase):
         self.assertEqual(self.policy.decide(10, self.sample(10, distance=1.29), 0).reason, "too_close")
         self.assertEqual(self.policy.decide(11, self.sample(10), 0).reason, "perception_timeout")
 
+    def test_body_steering_holds_distance_even_with_offset_target(self):
+        cfg = MotionSettings(head_tracking=False, yaw_tolerance_deg=6.0, turn_delay_s=.46)
+        policy = FollowMotion(cfg, .95, 1.08)
+        self.assertEqual(policy.decide(10.0, self.sample(10.0, bearing=10), 0).reason, "turn_pending")
+        turn = policy.decide(10.5, self.sample(10.5, bearing=10), 0)
+        self.assertEqual((turn.action, turn.value), ("turn", 4))
+        hold = policy.decide(11.0, self.sample(11.0, bearing=10, distance=1.05), 0)
+        self.assertEqual((hold.action, hold.reason), ("hold", "distance_band"))
+
 
 class MockDevice:
     def __init__(self, clock):
@@ -302,6 +311,28 @@ class SessionTest(unittest.TestCase):
         self.device.started = True
         self.tick(.1)
         self.assertEqual(len(self.gears()), 3)
+
+    def test_continuous_forward_waits_for_turn_and_new_frame_before_resuming(self):
+        self.session.cfg = replace(self.cfg, head_tracking=False, yaw_tolerance_deg=6.0, turn_delay_s=.46)
+        self.entered_walking()
+        self.tick(.5)
+        self.tick(.1, bearing_deg=10)
+        self.tick(.5)
+        self.assertEqual(self.gears(), [("gait", .02, 0)])
+        self.device.done = True
+        self.tick(.1)
+        self.device.done = False
+        self.tick(.1)
+        self.assertEqual(self.gears(), [("gait", .02, 0), ("gait", 0, 4)])
+        self.device.done = True
+        self.tick(.1, bearing_deg=4)
+        self.device.done = False
+        self.tick(.1)
+        self.now += .4
+        self.session.tick()
+        self.assertEqual(len(self.gears()), 2)
+        self.tick(.05)
+        self.assertEqual(self.gears()[-1], ("gait", .02, 0))
 
     def test_near_target_keeps_a_single_pending_step(self):
         self.sample = replace(self.sample, distance_m=1.72)

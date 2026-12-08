@@ -128,6 +128,8 @@ rostopic pub -1 /person_follower/motion_command std_msgs/String "data: 'arm_once
 
 `arm_once` 最多发一步，确认一个行走周期结束后自动停步并释放控制权。站稳后使用 `arm` 开始受监督跟随，会话受时限限制。开启 `continuous_forward` 时，直行根据 BodyHub 的步态请求补步，每次重新核对目标、距离和深度走廊。接近保持区间时先停止补步，等已发步态结束，再根据新读数判断是否需要单步微调。原地转向仍逐步确认。`stop` 退出运动，`estop` 锁存软件急停，`reset_estop` 在 BodyHub 安全待机时解除锁存，操作员再单独启用。目标丢失、断流、障碍挡住或控制异常时停止并释放，回到待机后由操作员决定是否重新启用。
 
+示例运动配置用 `head_tracking: false` 保持头部偏航归中，俯仰使用行走配置。目标偏角超过 `yaw_tolerance_deg`（示例为 6°）时停止补步，等待当前步态结束。偏角持续 `turn_delay_s` 后，以 `turn_step_deg`（示例为 4°）转向。每次转向结束后，等待姿态稳定并用新图像决定是否继续前进。进入保持区间后站定。使用头部先跟踪的场地配置可设 `head_tracking: true`。
+
 ```bash
 rostopic echo /person_follower/motion_status
 rostopic pub -1 /person_follower/motion_command std_msgs/String "data: 'arm'"
@@ -136,7 +138,7 @@ rostopic pub -1 /person_follower/motion_command std_msgs/String "data: 'estop'"
 rostopic pub -1 /person_follower/motion_command std_msgs/String "data: 'reset_estop'"
 ```
 
-按路线记录短距离启动停车、头先转和持续偏离后机身转向、直行和定距保持、软障碍停车、目标丢失和急停。`motion-*.csv` 记录进入步态、发步、周期结束、停车原因和停止回读结果。发生 `stop_unconfirmed` 时，现场使用实体急停，再检查 BodyHub 状态。正常停步后验证机器人实地站稳。
+按路线记录短距离启动停车、持续偏离后机身转向、直行和定距保持、软障碍停车、目标丢失和急停。启用头部跟踪时还应核对头部跟踪和转身前的头部归中。`motion-*.csv` 记录进入步态、发步、周期结束、停车原因和停止回读结果。发生 `stop_unconfirmed` 时，现场使用实体急停，再检查 BodyHub 状态。正常停步后验证机器人实地站稳。
 
 运动会话临时暂停该机现有的五个步态发布进程，语音、SLAM 和遥控在窗口内也暂停。确认 BodyHub 释放控制权后恢复，观察流可继续运行。改变步态发布拓扑后，应重新核对控制权方案。若监督进程异常退出，在现场确认停稳、BodyHub 已回到未认领的 `preReady`，再用 `rosrun roban_person_follower supervised_motion_node.py --recover-sources` 根据日志核对进程标识并恢复。
 

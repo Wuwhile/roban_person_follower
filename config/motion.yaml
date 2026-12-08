@@ -8,6 +8,9 @@ camera_pitch_deg: 10.0
 walk_head_pitch_deg: 0.0
 head_yaw_sign: 1
 gait_yaw_sign: 1
+head_tracking: false
+yaw_tolerance_deg: 6.0
+turn_delay_s: 0.46
 forward_step_m: 0.02
 continuous_forward: true
 turn_step_deg: 4.0

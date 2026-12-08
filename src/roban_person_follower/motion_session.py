@@ -26,6 +26,7 @@ class MotionSession:
         self.walking = False
         self.steps = 0
         self.step_since = None
+        self.step_is_turn = False
         self.forward_since = None
         self.forward_commands = 0
         self.forward_draining = False
@@ -124,6 +125,7 @@ class MotionSession:
 
     def clear_gait(self):
         self.step_since = self.wait_since = self.forward_since = None
+        self.step_is_turn = False
         self.forward_commands = 0
         self.forward_draining = False
 
@@ -187,6 +189,8 @@ class MotionSession:
                 self.update_forward_stream(now, sample, intent)
                 return
             if self.device.gait_finished(self.step_since):
+                if self.step_is_turn:
+                    self.pose_since = self.clock()
                 self.clear_gait()
                 self.report("armed", "step_complete")
                 if self.once:
@@ -200,6 +204,9 @@ class MotionSession:
             return
         if intent.action in ("head", "hold"):
             self.wait_since = None
+            if intent.reason == "turn_pending":
+                self.report("armed", "hold", intent.reason)
+                return
             if self.walking:
                 self.device.stand()
                 self.walking = False
@@ -277,6 +284,7 @@ class MotionSession:
         sent = self.device.gait(forward, turn, self.cfg.request_max_age_s, authorize, self.command_lock)
         if sent is not None:
             self.step_since = sent
+            self.step_is_turn = intent.action == "turn"
             if stream:
                 if self.forward_since is None:
                     self.forward_since = sent

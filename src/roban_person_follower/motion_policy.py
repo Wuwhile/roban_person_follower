@@ -36,12 +36,14 @@ class MotionSettings:
     camera_lateral_m: float = 0.0
     walk_head_pitch_deg: float = 0.0
     continuous_forward: bool = True
+    head_tracking: bool = True
 
     def __post_init__(self):
-        if type(self.continuous_forward) is not bool:
-            raise ValueError("continuous_forward must be a boolean")
+        switches = ("continuous_forward", "head_tracking")
+        if any(type(getattr(self, name)) is not bool for name in switches):
+            raise ValueError("continuous_forward and head_tracking must be boolean")
         if not all(type(value) in (int, float) and isfinite(value)
-                   for name, value in vars(self).items() if name != "continuous_forward"):
+                   for name, value in vars(self).items() if name not in switches):
             raise ValueError("Motion parameters must be finite numbers")
         if self.head_yaw_sign not in (-1, 1) or self.gait_yaw_sign not in (-1, 1):
             raise ValueError("Yaw signs must be -1 or 1")
@@ -183,12 +185,18 @@ class FollowMotion:
         if neutral and sample.corridor.blocked:
             return Intent("stop", reason="obstacle")
 
+        if not cfg.head_tracking and sample.distance_m <= self.far_m + 1e-6:
+            self.off_center_side = 0
+            return Intent("hold", reason="distance_band")
+
         bearing = head_deg + sample.bearing_deg
         side = 1 if bearing > cfg.yaw_tolerance_deg else -1 if bearing < -cfg.yaw_tolerance_deg else 0
         if side != self.off_center_side:
             self.off_center_since = now
             self.off_center_side = side
         if side and now-self.off_center_since < cfg.turn_delay_s:
+            if not cfg.head_tracking:
+                return Intent("hold", reason="turn_pending")
             desired = max(-cfg.head_limit_deg, min(cfg.head_limit_deg, bearing))
             delta = max(-cfg.head_step_deg, min(cfg.head_step_deg, desired-head_deg))
             if abs(delta) >= 1:
