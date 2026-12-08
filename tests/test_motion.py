@@ -341,6 +341,21 @@ class SessionTest(unittest.TestCase):
         self.tick(.5)
         self.assertEqual(self.gears(), [("gait", .02, 0)])
 
+    def test_continuous_forward_can_send_forward_and_bounded_yaw_together(self):
+        self.session.cfg = replace(self.cfg, forward_yaw_max_deg=1.0)
+        self.entered_walking()
+        self.tick(.5, bearing_deg=5)
+        self.tick(.1, bearing_deg=-4)
+        self.tick(.1, bearing_deg=1)
+        self.assertEqual(self.gears(), [("gait", .02, 1), ("gait", .02, -1), ("gait", .02, 0)])
+
+    def test_arc_step_is_rejected_when_the_latest_bearing_changes_side(self):
+        self.session.cfg = replace(self.cfg, forward_yaw_max_deg=1.0)
+        self.entered_walking()
+        self.device.before_gait = lambda: setattr(self, "sample", replace(self.sample, bearing_deg=-5))
+        self.tick(.5, bearing_deg=5)
+        self.assertEqual(self.gears(), [])
+
     def test_transport_feedback_must_contain_ordered_motion_edges(self):
         hub = object.__new__(BodyHub)
         hub.walking = [(9.9,True), (10.01,False), (10.02,True)]

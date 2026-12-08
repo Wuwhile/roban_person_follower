@@ -12,6 +12,7 @@ head_tracking: false
 yaw_tolerance_deg: 6.0
 turn_delay_s: 0.46
 forward_step_m: 0.02
+forward_yaw_max_deg: 0.0
 continuous_forward: true
 turn_step_deg: 4.0
 corridor_half_width_m: 0.23

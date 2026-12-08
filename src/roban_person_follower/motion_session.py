@@ -1,4 +1,5 @@
 from dataclasses import replace
+from math import copysign
 from time import monotonic
 
 from .bodyhub import OWNER
@@ -233,7 +234,7 @@ class MotionSession:
             return
 
         stream = self.cfg.continuous_forward and not self.once and self.has_forward_room(sample, intent)
-        self.send_gait(now, intent, stream)
+        self.send_gait(now, sample, intent, stream)
 
     def has_forward_room(self, sample, intent):
         # Leave room for footsteps already accepted by the controller near the hold band.
@@ -255,9 +256,15 @@ class MotionSession:
         if (self.forward_commands >= FORWARD_BUFFER_STEPS
                 and not self.device.gait_started(self.forward_since)):
             return
-        self.send_gait(now, intent, stream=True)
+        self.send_gait(now, sample, intent, stream=True)
 
-    def send_gait(self, now, intent, stream):
+    def forward_yaw(self, sample):
+        bearing = sample.bearing_deg + self.head
+        # Leave small bearing errors alone and limit how much each new footstep can steer.
+        correction = min(self.cfg.forward_yaw_max_deg, max(0.0, abs(bearing) - 2.0) * 0.5)
+        return round(copysign(correction, bearing) * self.cfg.gait_yaw_sign, 2)
+
+    def send_gait(self, now, sample, intent, stream):
         if self.wait_since is None:
             self.wait_since = now
         elif self.step_since is None and now-self.wait_since > self.cfg.request_timeout_s:
@@ -265,6 +272,8 @@ class MotionSession:
             return
         forward = intent.value if intent.action == "forward" else 0.0
         turn = intent.value * self.cfg.gait_yaw_sign if intent.action == "turn" else 0.0
+        if stream:
+            turn = self.forward_yaw(sample)
 
         def authorize():
             latest, revoked_now = self.inputs()
@@ -275,6 +284,9 @@ class MotionSession:
             if self.policy.decide(self.clock(), latest, self.head) != intent:
                 return False
             if stream:
+                latest_turn = self.forward_yaw(latest)
+                if turn * latest_turn < 0 or abs(turn - latest_turn) > 0.5:
+                    return False
                 return self.has_forward_room(latest, intent) and (
                     self.forward_since is None
                     or not self.device.gait_finished(self.forward_since, after=self.step_since)
@@ -290,4 +302,5 @@ class MotionSession:
                     self.forward_since = sent
                 self.forward_commands += 1
             self.steps += 1
-            self.report("armed", intent.action, str(intent.value))
+            detail = f"{forward} m, {turn:+.2f} deg" if stream and turn else str(intent.value)
+            self.report("armed", intent.action, detail)

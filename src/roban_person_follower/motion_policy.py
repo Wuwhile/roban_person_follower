@@ -27,6 +27,7 @@ class MotionSettings:
     yaw_tolerance_deg: float = 8.0
     turn_delay_s: float = 0.85
     forward_step_m: float = 0.02
+    forward_yaw_max_deg: float = 0.0
     turn_step_deg: float = 4.0
     perception_timeout_s: float = 0.5
     request_timeout_s: float = 1.5
@@ -59,6 +60,7 @@ class MotionSettings:
                 and type(self.obstacle_pixels) is int and self.obstacle_pixels >= 4):
             raise ValueError("Invalid obstacle or camera geometry")
         if not (0 < self.forward_step_m <= 0.05 and 0 < self.turn_step_deg <= 8
+                and 0 <= self.forward_yaw_max_deg <= 3
                 and 0 < self.head_step_deg <= self.head_limit_deg <= 25
                 and 0 < self.neutral_tolerance_deg <= 3
                 and self.neutral_tolerance_deg < self.yaw_tolerance_deg <= 15
