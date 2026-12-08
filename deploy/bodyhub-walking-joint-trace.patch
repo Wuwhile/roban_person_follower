@@ -1,0 +1,105 @@
+--- a/src/BodyHubNode.cpp
++++ b/src/BodyHubNode.cpp
+@@ -5,6 +5,8 @@
+ #include "std_msgs/Int8.h"
+ #include "std_msgs/Int32MultiArray.h"
+ 
++#include <array>
++#include <chrono>
+ #include <cmath>
+ 
+ #define TO_INT16(a, b)                             \
+@@ -128,6 +130,7 @@
+ //话题
+ ros::Publisher WalkingStatusPub;
+ ros::Publisher WalkingFsrByIdPub;
++ros::Publisher WalkingJointRawTracePub;
+ ros::Publisher jointPosTargetPub;
+ ros::Publisher jointPosMeasurePub;
+ ros::Publisher jointVelTargetPub;
+@@ -402,7 +405,49 @@
+   }
+ }
+ 
+-bool WalkingSendData(void) {
++using WalkingTraceClock = std::chrono::steady_clock;
++
++static void PublishWalkingJointRawTrace(
++    const int32_t *goals, WalkingTraceClock::time_point cycleStart) {
++  static constexpr std::array<uint8_t, 4> ids = {{1, 7, 6, 12}};
++  static std::size_t nextJoint = 0;
++  static auto nextRead = WalkingTraceClock::time_point::min();
++  static bool stopped = false;
++  if (stopped || !cpWalk->onWalking || WalkingJointRawTracePub.getNumSubscribers() == 0)
++    return;
++
++  const auto now = WalkingTraceClock::now();
++  if (now < nextRead || now - cycleStart >= std::chrono::milliseconds(6))
++    return;
++  if (pthread_mutex_trylock(&mtxOpDxl) != 0)
++    return;
++
++  const uint8_t id = ids[nextJoint];
++  nextJoint = (nextJoint + 1) % ids.size();
++  nextRead = now + std::chrono::milliseconds(32);
++  int32_t actual = 0;
++  const char *log = nullptr;
++  const auto startRead = WalkingTraceClock::now();
++  const bool ok = dxl_wb.readRegister(id, "Present_Position", &actual, &log);
++  const auto duration = WalkingTraceClock::now() - startRead;
++  pthread_mutex_unlock(&mtxOpDxl);
++
++  if (ok) {
++    std_msgs::Int32MultiArray sample;
++    sample.data = {
++        id, goals[id - 1], actual,
++        static_cast<int32_t>(std::chrono::duration_cast<std::chrono::microseconds>(duration).count()),
++        static_cast<int32_t>(std::chrono::duration_cast<std::chrono::microseconds>(now - cycleStart).count()),
++    };
++    WalkingJointRawTracePub.publish(sample);
++  }
++  if (!ok || duration > std::chrono::milliseconds(3)) {
++    stopped = true;
++    ROS_WARN("Walking joint diagnostic stopped after a failed or slow read of servo %u", id);
++  }
++}
++
++bool WalkingSendData(const WalkingTraceClock::time_point *traceCycleStart = nullptr) {
+   if (!SimControll::simEnable) {
+     const char *log = NULL;
+     bool result = false;
+@@ -521,6 +566,8 @@
+     }
+     if (result == false) {
+       ROS_ERROR("fail to syncWrite: %s", log);
++    } else if (traceCycleStart != nullptr) {
++      PublishWalkingJointRawTrace(motorPos, *traceCycleStart);
+     }
+   } else {//in sim
+     uint8_t i = 0;
+@@ -720,6 +767,7 @@
+ void control_thread_robot() {
+   if (pthread_mutex_trylock(&mtxWl) != 0) return;
+ 
++  const auto traceCycleStart = WalkingTraceClock::now();
+   WalkingReceiveData();  // instead of  receiveDataFromDxl()
+   if (imuType == 0) torsoImu.datafusion();
+   for (int i = 0; i < 12; i++)
+@@ -737,7 +785,7 @@
+       mWalk.measuredJointVelocity.segment(0, 12) * Util::TO_RADIAN);
+ 
+   mWalk.run();
+-  WalkingSendData();
++  WalkingSendData(&traceCycleStart);
+   WalkingStatePublish();
+ 
+   pthread_mutex_unlock(&mtxWl);
+@@ -2796,6 +2844,8 @@
+       "/MediumSize/BodyHub/WalkingStatus", 1000);
+   WalkingFsrByIdPub = nh.advertise<std_msgs::Int32MultiArray>(
+       "/MediumSize/BodyHub/WalkingFsrById", 1);
++  WalkingJointRawTracePub = nh.advertise<std_msgs::Int32MultiArray>(
++      "/MediumSize/BodyHub/WalkingJointRawTrace", 1);
+   /***walking***walking***walking***/
+ 
+   ik_state_pub = nh.advertise<std_msgs::Int8>("/IK/state", 1000);

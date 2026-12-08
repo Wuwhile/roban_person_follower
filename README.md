@@ -104,6 +104,18 @@ rosbag record -O foot-pressure-trace.bag \
 
 用固定机位的脚部录像确认实体支撑脚，再对照同一时刻的原始 ID 和接触状态。单脚接触标签反映驱动的当前映射，原始 ID 记录可用于核对实体对应关系。
 
+### 行走关节回读
+
+在足压记录补丁之后，可叠加 [关节回读补丁](deploy/bodyhub-walking-joint-trace.patch)。原厂行走话题 `/joint/angle/measure` 使用步态计算值。`/MediumSize/BodyHub/WalkingJointRawTrace` 从舵机读取 `Present_Position`，并同时记录刚下发的目标位置。每条记录包含 `[舵机 ID, 目标刻度, 实际刻度, 读取耗时（微秒）, 读取前已用周期时间（微秒）]`。
+
+行走且有订阅者时，驱动在原有步态写入后轮询 ID 1、7、6、12，每次最多读一个，采样间隔至少 32 毫秒。总线忙或周期余量不足时跳过。一次读取失败或超过 3 毫秒后，本次节点运行期间停止回读。回读只用于诊断，步态控制仍使用原有数据。分析时应同时检查读取耗时和步态时序。
+
+```bash
+rosbag record -O walking-joint-trace.bag \
+  /MediumSize/BodyHub/WalkingJointRawTrace /MediumSize/BodyHub/WalkingFsrById \
+  /stepPhase /contactState /gaitCommand /MediumSize/BodyHub/WalkingStatus
+```
+
 ### 启停与验收
 
 在机器人端结束同名观察 launch 后，以现场配置启动受监督 `live`。SSH 断开不应结束监督节点，部署时优先使用现场可持续监控的终端或会话。
