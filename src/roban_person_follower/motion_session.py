@@ -1,5 +1,7 @@
+from collections import deque
 from dataclasses import replace
 from math import copysign
+from statistics import median
 from time import monotonic
 
 from .bodyhub import OWNER
@@ -8,6 +10,10 @@ from .motion_policy import Corridor, FollowMotion, Intent
 
 FORWARD_BUFFER_STEPS = 2
 FORWARD_STEERING_LOOKAHEAD_S = 0.5
+RANGE_TREND_MIN_S = 0.18
+RANGE_TREND_MAX_S = 0.45
+MAX_PREDICTED_DISTANCE_M = 0.12
+READY_RESUME_REQUEST_S = 0.65
 
 
 class MotionSession:
@@ -37,6 +43,9 @@ class MotionSession:
         self.forward_commands = 0
         self.forward_bearing = None
         self.forward_draining = False
+        self.range_samples = deque(maxlen=24)
+        self.ready_hold_until = None
+        self.resuming_from_hold = False
         self.pose_since = 0
         self.pitch_checked_at = 0
         self.preparing_pitch = False
@@ -81,6 +90,9 @@ class MotionSession:
         self.policy = FollowMotion(self.cfg, self.near_m, self.far_m)
         self.last_depth_at = sample.received
         self.depth_paused = False
+        self.range_samples.clear()
+        self.ready_hold_until = None
+        self.resuming_from_hold = False
         self.report("arming")
         try:
             self.device.claim(self.permit)
@@ -133,14 +145,18 @@ class MotionSession:
                 and sample.distance_m >= self.near_m - 1e-6
                 and 0 <= now-sample.received <= self.cfg.perception_timeout_s and now < self.until)
 
-    def permit_neutral(self):
+    def permit_neutral(self, preparing=False):
         sample, revoked = self.inputs()
         if (revoked or sample is None or sample.track_id != self.track_id
                 or not sample.corridor.visible or sample.corridor.blocked):
             return False
         if not self.frame_after_settle(sample):
             return False
-        return self.policy.decide(self.clock(), sample, self.head).action in ("forward", "turn")
+        now = self.clock()
+        if now >= self.until:
+            return False
+        intent = self.policy.decide(now, sample, self.head)
+        return intent.action in ("forward", "turn") or (preparing and self.can_prepare_walking(sample, intent))
 
     def frame_after_settle(self, sample):
         return sample.received >= max(self.pose_since + self.cfg.head_settle_s, self.pitch_checked_at)
@@ -172,6 +188,55 @@ class MotionSession:
         self.forward_commands = 0
         self.forward_bearing = None
         self.forward_draining = False
+
+    def record_range(self, sample):
+        if sample.distance_m is None:
+            self.range_samples.clear()
+        elif not self.range_samples or sample.received > self.range_samples[-1][0]:
+            self.range_samples.append((sample.received, sample.distance_m))
+
+    def range_rate(self, sample):
+        rates = [(sample.distance_m-distance) / (sample.received-stamp)
+                 for stamp, distance in self.range_samples
+                 if RANGE_TREND_MIN_S <= sample.received-stamp <= RANGE_TREND_MAX_S]
+        return median(rates) if len(rates) >= 2 else 0.0
+
+    def can_prepare_walking(self, sample, intent):
+        if (self.once or not self.cfg.start_lookahead_s or intent.reason != "distance_band"
+                or not sample.corridor.visible or sample.corridor.blocked
+                or abs(sample.bearing_deg + self.head) > self.cfg.yaw_tolerance_deg):
+            return False
+        rate = self.range_rate(sample)
+        prediction = min(MAX_PREDICTED_DISTANCE_M, max(0.0, rate) * self.cfg.start_lookahead_s)
+        return rate >= 0.05 and sample.distance_m + prediction > self.far_m
+
+    def predicted_stop_distance(self, sample):
+        if self.once or not self.cfg.stop_lookahead_s:
+            return sample.distance_m
+        closing = max(0.0, -self.range_rate(sample))
+        return sample.distance_m - min(MAX_PREDICTED_DISTANCE_M, closing * self.cfg.stop_lookahead_s)
+
+    def start_walking(self, preparing=False):
+        def permit():
+            return self.permit_neutral(preparing)
+
+        self.pose_since = self.device.start_walking(self.cfg.neutral_tolerance_deg, permit)
+        self.walking = True
+        self.wait_since = self.ready_hold_until = None
+        self.range_samples.clear()
+        self.report("armed", "walking_ready", "prepared_for_departure" if preparing else "")
+
+    def stand(self, reason="standing"):
+        self.device.stand()
+        self.walking = self.resuming_from_hold = False
+        self.head = 0.0
+        self.pose_since = self.clock()
+        self.wait_since = self.ready_hold_until = None
+        self.range_samples.clear()
+        if self.cfg.walk_head_pitch_deg:
+            self.prepare_pitch()
+        else:
+            self.report("armed", "hold", reason)
 
     def tick(self):
         if not self.engaged:
@@ -262,6 +327,8 @@ class MotionSession:
         if intent.action == "stop":
             self.stop(intent.reason)
             return
+        if self.step_since is not None or self.frame_after_settle(sample):
+            self.record_range(sample)
         if now-self.last_audit >= .7:
             self.device.check_exclusive()
             if self.device.owner() != OWNER:
@@ -281,6 +348,7 @@ class MotionSession:
             if self.device.gait_finished(self.step_since):
                 if self.step_is_turn:
                     self.pose_since = self.clock()
+                    self.range_samples.clear()
                 self.clear_gait()
                 if not self.depth_paused:
                     self.report("armed", "step_complete")
@@ -299,28 +367,36 @@ class MotionSession:
                 self.report("armed", "hold", intent.reason)
                 return
             if self.walking:
-                self.device.stand()
-                self.walking = False
-                self.head = 0.0
-                self.pose_since = self.clock()
-                if self.cfg.walk_head_pitch_deg:
-                    self.prepare_pitch()
-                else:
-                    self.report("armed", "hold", "standing")
+                if (intent.reason == "distance_band" and not self.once and self.cfg.walking_ready_hold_s
+                        and sample.corridor.visible and not sample.corridor.blocked):
+                    if self.ready_hold_until is None:
+                        self.ready_hold_until = now + self.cfg.walking_ready_hold_s
+                    if now < self.ready_hold_until:
+                        self.report("armed", "hold", "walking_ready_hold")
+                        return
+                self.stand()
                 return
             if intent.action == "head":
                 if not self.device.head(intent.value * self.cfg.head_yaw_sign, self.permit, self.command_lock):
                     return
                 self.head = intent.value
                 self.pose_since = self.clock()
+                self.range_samples.clear()
+            elif self.can_prepare_walking(sample, intent):
+                self.start_walking(preparing=True)
+                return
             self.report("armed", intent.action, intent.reason)
             return
 
-        if not self.walking:
-            self.pose_since = self.device.start_walking(self.cfg.neutral_tolerance_deg, self.permit_neutral)
-            self.walking = True
+        if self.ready_hold_until is not None:
+            self.resuming_from_hold = True
+            self.ready_hold_until = None
+        if intent.action == "forward" and self.predicted_stop_distance(sample) <= self.far_m:
             self.wait_since = None
-            self.report("armed", "walking_ready")
+            self.report("armed", "hold", "approach_braking")
+            return
+        if not self.walking:
+            self.start_walking()
             return
 
         stream = self.cfg.continuous_forward and not self.once and self.has_forward_room(sample, intent)
@@ -329,21 +405,27 @@ class MotionSession:
     def has_forward_room(self, sample, intent):
         # Leave room for footsteps already accepted by the controller near the hold band.
         return (intent.action == "forward"
-                and sample.distance_m > self.far_m + FORWARD_BUFFER_STEPS * self.cfg.forward_step_m)
+                and self.predicted_stop_distance(sample) > self.far_m + FORWARD_BUFFER_STEPS * self.cfg.forward_step_m)
 
     def update_forward_stream(self, now, sample, intent):
         if self.device.gait_finished(self.forward_since, after=self.step_since):
+            reason = "" if self.forward_draining else "bodyhub_cycle_ended"
             self.clear_gait()
             if not self.depth_paused:
-                self.report("armed", "step_complete")
+                self.report("armed", "step_complete", reason)
             return
         if now - self.step_since > self.cfg.step_timeout_s:
             self.stop("walking_feedback_timeout")
             return
         if self.depth_paused:
             return
-        if not self.has_forward_room(sample, intent):
+        if intent.reason == "turn_pending" and self.cfg.yaw_hysteresis_deg and not self.forward_draining:
+            self.report("armed", "hold", "turn_pending")
+            return
+        if not self.forward_draining and not self.has_forward_room(sample, intent):
             self.forward_draining = True
+            reason = intent.reason or ("turn_pending" if intent.action == "turn" else "approach_braking")
+            self.report("armed", "hold", reason)
         if self.forward_draining:
             return
         if (self.forward_commands >= FORWARD_BUFFER_STEPS
@@ -368,6 +450,11 @@ class MotionSession:
     def send_gait(self, now, sample, intent, stream):
         if self.wait_since is None:
             self.wait_since = now
+        elif (self.step_since is None and self.resuming_from_hold
+              and now-self.wait_since > min(READY_RESUME_REQUEST_S, self.cfg.request_timeout_s)):
+            # Some controllers stop sending gait requests while held in the walking pose.
+            self.stand("walking_resume_retry")
+            return
         elif self.step_since is None and now-self.wait_since > self.cfg.request_timeout_s:
             self.stop("gait_request_timeout")
             return
@@ -378,12 +465,15 @@ class MotionSession:
 
         def authorize():
             latest, revoked_now = self.inputs()
+            now = self.clock()
             if (revoked_now or latest is None or latest.track_id != self.track_id
-                    or not self.frame_after_settle(latest)):
+                    or not self.frame_after_settle(latest) or now >= self.until):
                 return False
             if not latest.corridor.visible or latest.corridor.blocked:
                 return False
-            if self.policy.decide(self.clock(), latest, self.head) != intent:
+            if self.policy.decide(now, latest, self.head) != intent:
+                return False
+            if intent.action == "forward" and self.predicted_stop_distance(latest) <= self.far_m:
                 return False
             if stream:
                 latest_turn = self.forward_yaw(latest)
@@ -397,6 +487,7 @@ class MotionSession:
 
         sent = self.device.gait(forward, turn, self.cfg.request_max_age_s, authorize, self.command_lock)
         if sent is not None:
+            self.resuming_from_hold = False
             self.step_since = sent
             self.step_is_turn = intent.action == "turn"
             if stream:

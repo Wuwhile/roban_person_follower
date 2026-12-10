@@ -25,10 +25,14 @@ class MotionSettings:
     head_settle_s: float = 0.45
     neutral_tolerance_deg: float = 2.0
     yaw_tolerance_deg: float = 8.0
+    yaw_hysteresis_deg: float = 0.0
     turn_delay_s: float = 0.85
     forward_step_m: float = 0.02
     approach_step_m: float = 0.0
     forward_yaw_max_deg: float = 0.0
+    start_lookahead_s: float = 0.0
+    stop_lookahead_s: float = 0.0
+    walking_ready_hold_s: float = 0.0
     turn_step_deg: float = 4.0
     perception_timeout_s: float = 0.5
     target_depth_grace_s: float = 0.25
@@ -67,6 +71,11 @@ class MotionSettings:
                 and 0 < self.head_step_deg <= self.head_limit_deg <= 25
                 and 0 < self.neutral_tolerance_deg <= 3
                 and self.neutral_tolerance_deg < self.yaw_tolerance_deg <= 15
+                and 0 <= self.yaw_hysteresis_deg < self.yaw_tolerance_deg - self.neutral_tolerance_deg
+                and self.yaw_hysteresis_deg <= 2
+                and self.yaw_tolerance_deg + self.yaw_hysteresis_deg <= 15
+                and 0 <= self.start_lookahead_s <= 0.8 and 0 <= self.stop_lookahead_s <= 0.8
+                and 0 <= self.walking_ready_hold_s <= 1
                 and 0.2 <= self.head_settle_s < self.turn_delay_s
                 and 0 < self.perception_timeout_s <= 0.5
                 and 0 <= self.target_depth_grace_s <= 0.25
@@ -198,7 +207,11 @@ class FollowMotion:
             return Intent("hold", reason="distance_band")
 
         bearing = head_deg + sample.bearing_deg
-        side = 1 if bearing > cfg.yaw_tolerance_deg else -1 if bearing < -cfg.yaw_tolerance_deg else 0
+        side = 1 if bearing > 0 else -1
+        tolerance = cfg.yaw_tolerance_deg + (cfg.yaw_hysteresis_deg
+                                             if side != self.off_center_side else -cfg.yaw_hysteresis_deg)
+        if abs(bearing) <= tolerance:
+            side = 0
         if side != self.off_center_side:
             self.off_center_since = now
             self.off_center_side = side

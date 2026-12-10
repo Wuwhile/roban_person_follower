@@ -31,6 +31,10 @@ const labels = {
   motion_unavailable: "步态节点未连接", motion_busy: "步态会话已启用或尚未回到待机",
   tracking_required: "请先开始识别", target_required: "等待锁定目标", target_depth_required: "等待目标的有效深度",
   walking_ready: "行走准备就绪", step_complete: "步态完成", head: "头部调整",
+  prepared_for_departure: "目标正在远离，已提前准备起步",
+  walking_ready_hold: "短时保留行走就绪", walking_resume_retry: "步态请求未恢复，重新准备起步",
+  approach_braking: "接近目标，提前收步", bodyhub_cycle_ended: "BodyHub 结束当前步态段",
+  turn_pending: "等待偏角稳定", distance_band: "进入跟随距离区间", standing: "站定",
   invalid_distance_band: "请输入大于零的距离，上限须高于下限。",
   follower_unavailable: "跟随节点暂不可用。", request_failed: "请求失败，请检查连接。",
 };
@@ -88,7 +92,8 @@ function render(data) {
   byId("decision").textContent = label(status.decision);
   byId("decision").dataset.tone = status.decision === "stop" ? "stop" : (status.decision ? "move" : "");
   const motionStop = ["waiting_for_depth", "stopping", "stop_unconfirmed", "estop"].includes(motion.phase);
-  const reason = motionStop ? motion.reason : status.stop_reason;
+  const motionHold = motion.phase === "armed" && motion.action === "hold" && motion.reason;
+  const reason = motionStop || motionHold ? motion.reason : status.stop_reason;
   byId("stop-reason").textContent = label(reason);
   const motionAction = motion.action && motion.action !== "none" ? " · " + label(motion.action) : "";
   byId("motion").textContent = motion.phase ? label(motion.phase) + motionAction : (online ? "未启用" : "—");

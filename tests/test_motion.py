@@ -76,6 +76,14 @@ class PolicyTest(unittest.TestCase):
         hold = policy.decide(11.0, self.sample(11.0, bearing=10, distance=1.05), 0)
         self.assertEqual((hold.action, hold.reason), ("hold", "distance_band"))
 
+    def test_turn_hysteresis_distinguishes_entering_and_leaving_the_turn(self):
+        cfg = MotionSettings(head_tracking=False, yaw_tolerance_deg=6, yaw_hysteresis_deg=1.5)
+        policy = FollowMotion(cfg, 1.3, 1.7)
+        self.assertEqual(policy.decide(10, self.sample(10, bearing=7), 0).action, "forward")
+        self.assertEqual(policy.decide(10.2, self.sample(10.2, bearing=8), 0).reason, "turn_pending")
+        self.assertEqual(policy.decide(10.3, self.sample(10.3, bearing=5), 0).reason, "turn_pending")
+        self.assertEqual(policy.decide(10.5, self.sample(10.5, bearing=4), 0).action, "forward")
+
 
 class MockDevice:
     def __init__(self, clock):
@@ -356,6 +364,84 @@ class SessionTest(unittest.TestCase):
         self.tick(.5, distance_m=2.0)
         self.assertEqual(self.device.trace.count("walking_ready"), 2)
         self.tick(.5)
+        self.assertEqual(self.gears(), [("gait", .02, 0)] * 2)
+
+    def test_departure_prediction_prepares_walking_before_first_step(self):
+        self.session.cfg = replace(self.cfg, start_lookahead_s=.6, walking_ready_hold_s=.7)
+        self.sample = replace(self.sample, distance_m=1.57)
+        self.session.arm(once=False)
+        self.tick(.46, distance_m=1.6)
+        self.tick(.12, distance_m=1.63)
+        self.tick(.12, distance_m=1.66)
+        self.assertNotIn("walking_ready", self.device.trace)
+        self.tick(.10, distance_m=1.68)
+        self.assertEqual(self.history[-1], ("armed", "walking_ready", "prepared_for_departure", 0))
+        self.tick(.46, distance_m=1.69)
+        self.assertEqual(self.gears(), [])
+        self.tick(.12, distance_m=1.75)
+        self.assertEqual(self.gears(), [("gait", .02, 0)])
+
+    def test_short_hold_reuses_confirmed_walking_pose(self):
+        self.session.cfg = replace(self.cfg, walking_ready_hold_s=.70)
+        self.entered_walking()
+        self.tick(.5)
+        self.device.done = True
+        self.tick(.12, distance_m=1.64)
+        self.device.done = False
+        self.tick(.12)
+        self.assertEqual(self.history[-1], ("armed", "hold", "walking_ready_hold", 1))
+        self.tick(.30, distance_m=1.90)
+        self.assertEqual(self.device.trace.count("walking_ready"), 1)
+        self.assertNotIn("stand", self.device.trace)
+        self.assertEqual(self.gears(), [("gait", .02, 0)] * 2)
+
+    def test_walking_pose_is_released_after_hold_window(self):
+        self.session.cfg = replace(self.cfg, walking_ready_hold_s=.70)
+        self.entered_walking()
+        self.tick(.5)
+        self.device.done = True
+        self.tick(.10, distance_m=1.64)
+        self.tick(.10)
+        self.tick(.71)
+        self.assertIn("stand", self.device.trace)
+
+    def test_ready_hold_reenters_walking_if_gait_requests_do_not_resume(self):
+        self.session.cfg = replace(self.cfg, walking_ready_hold_s=.70)
+        self.entered_walking()
+        self.tick(.5)
+        self.device.done = True
+        self.tick(.10, distance_m=1.64)
+        self.device.done = False
+        self.tick(.10)
+        self.device.request = False
+        self.tick(.20, distance_m=1.90)
+        self.tick(.66)
+        self.assertEqual(self.history[-1], ("armed", "hold", "walking_resume_retry", 1))
+        self.device.request = True
+        self.tick(.50)
+        self.tick(.50)
+        self.assertEqual(self.gears(), [("gait", .02, 0)] * 2)
+
+    def test_predicted_closing_interrupts_refill_before_distance_band(self):
+        self.session.cfg = replace(self.cfg, stop_lookahead_s=.45)
+        self.sample = replace(self.sample, distance_m=1.90)
+        self.entered_walking()
+        self.tick(.5)
+        self.tick(.12, distance_m=1.89)
+        self.tick(.12, distance_m=1.87)
+        self.tick(.10, distance_m=1.82)
+        self.assertEqual(len(self.gears()), 3)
+        self.assertTrue(self.session.forward_draining)
+        self.assertEqual(self.history[-1], ("armed", "hold", "approach_braking", 3))
+
+    def test_transient_turn_pending_does_not_force_the_end_of_a_forward_stream(self):
+        self.session.cfg = replace(self.cfg, head_tracking=False, yaw_tolerance_deg=6, yaw_hysteresis_deg=1.5)
+        self.entered_walking()
+        self.tick(.5)
+        self.tick(.10, bearing_deg=8)
+        self.assertEqual(len(self.gears()), 1)
+        self.assertFalse(self.session.forward_draining)
+        self.tick(.10, bearing_deg=4)
         self.assertEqual(self.gears(), [("gait", .02, 0)] * 2)
 
     def test_continuous_follow_pauses_and_resumes_same_track_on_fresh_depth(self):
