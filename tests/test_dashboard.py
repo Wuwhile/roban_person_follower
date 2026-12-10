@@ -40,6 +40,10 @@ class TestDashboard(unittest.TestCase):
         self.motion_commands.append(command)
         return True, ""
 
+    def stop_motion(self):
+        self.motion_commands.append("stop")
+        return True, ""
+
     def next_image(self, last):
         return (1, b"fixture-jpeg") if last == 0 else None
 
@@ -60,6 +64,7 @@ class TestDashboard(unittest.TestCase):
         self.assertIn("实时视觉", page)
         self.assertIn('data-motion="arm_once"', page)
         self.assertIn('data-motion="arm"', page)
+        self.assertIn('data-motion="stop"', page)
         status, mime, content = self.request("GET", "/video.mjpg")
         self.assertEqual(status, 200)
         self.assertIn("multipart/x-mixed-replace", mime)
@@ -84,15 +89,22 @@ class TestDashboard(unittest.TestCase):
         self.assertEqual(self.request("POST", "/api/tracking", {"command": "stop"})[0], 200)
         self.assertEqual(self.commands, ["stop"])
 
-    def test_motion_route_dispatches_only_the_two_follow_commands(self):
+    def test_motion_route_dispatches_only_follow_and_stop_commands(self):
         for command in ("arm_once", "arm"):
             status, _, content = self.request("POST", "/api/motion", {"command": command})
             self.assertEqual((status, json.loads(content)), (200, {"ok": True, "error": ""}))
-        for command in ("start", "stop", "reset_estop", ["arm"]):
+        for command in ("start", "reset_estop", ["arm"]):
             self.assertEqual(self.request("POST", "/api/motion", {"command": command})[0], 400)
         self.assertEqual(self.request("POST", "/api/motion", {"command": "arm"},
                                       {"Origin": "http://external.example"})[0], 403)
         self.assertEqual(self.motion_commands, ["arm_once", "arm"])
+        self.assertEqual(self.commands, [])
+
+    def test_stop_following_does_not_require_arm_readiness_or_stop_tracking(self):
+        self.motion_arm_error = "target_depth_required"
+        status, _, content = self.request("POST", "/api/motion", {"command": "stop"})
+        self.assertEqual((status, json.loads(content)), (200, {"ok": True, "error": ""}))
+        self.assertEqual(self.motion_commands, ["stop"])
         self.assertEqual(self.commands, [])
 
     def test_motion_rejection_reports_why_the_command_was_blocked(self):

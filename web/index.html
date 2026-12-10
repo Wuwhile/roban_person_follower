@@ -84,12 +84,13 @@
         </dl>
         <div class="actions">
           <button class="quiet" data-command="start" disabled>开始识别</button>
-          <button class="quiet stop" data-command="stop" disabled>停止</button>
+          <button class="quiet" data-command="stop" disabled>停止识别</button>
           <button class="quiet" data-command="end" disabled>释放目标</button>
         </div>
         <div class="actions motion-actions" role="group" aria-label="跟随控制">
           <button class="quiet" type="button" data-motion="arm_once" aria-describedby="motion-hint" disabled>跟随一次</button>
           <button class="primary" type="button" data-motion="arm" aria-describedby="motion-hint" disabled>开启持续跟随</button>
+          <button class="quiet stop" type="button" data-motion="stop" disabled>停止跟随</button>
         </div>
         <p id="motion-hint" class="motion-hint"></p>
         <p id="tracking-feedback" class="feedback" role="status"></p>

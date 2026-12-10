@@ -9,6 +9,8 @@ let online = false;
 let editing = false;
 let saving = false;
 let sendingMotion = false;
+let sendingStop = false;
+let motionStopAvailable = false;
 let motionArmError = "motion_unavailable";
 let motionArmOnceError = motionArmError;
 let cameraRetryAt = 0;
@@ -73,8 +75,12 @@ function setActions() {
   byId("save").disabled = !online || saving;
   commands.forEach((button) => { button.disabled = !online; });
   motionCommands.forEach((button) => {
+    if (button.dataset.motion === "stop") {
+      button.disabled = !motionStopAvailable || sendingStop;
+      return;
+    }
     const reason = button.dataset.motion === "arm_once" ? motionArmOnceError : motionArmError;
-    button.disabled = !online || sendingMotion || Boolean(reason);
+    button.disabled = !online || sendingMotion || sendingStop || Boolean(reason);
   });
 }
 
@@ -85,6 +91,7 @@ function render(data) {
   const motion = data.motion || {};
   motionArmError = data.motion_arm_error ?? "motion_unavailable";
   motionArmOnceError = data.motion_arm_once_error ?? motionArmError;
+  motionStopAvailable = data.motion_stop_available === true;
   byId("connection").classList.toggle("online", online);
   byId("connection-label").textContent = online ? "机器人已连接" : "等待机器人";
   byId("mode").textContent = status.mode ? label(status.mode) : "等待数据";
@@ -195,7 +202,9 @@ commands.forEach((button) => button.addEventListener("click", async () => {
 
 motionCommands.forEach((button) => button.addEventListener("click", async () => {
   if (button.disabled) return;
-  sendingMotion = true;
+  const stopping = button.dataset.motion === "stop";
+  if (stopping) sendingStop = true;
+  else sendingMotion = true;
   setActions();
   try {
     await post("/api/motion", { command: button.dataset.motion });
@@ -203,7 +212,8 @@ motionCommands.forEach((button) => button.addEventListener("click", async () => 
   } catch (error) {
     feedback("tracking-feedback", labels[error.message] || label("request_failed"), true);
   } finally {
-    sendingMotion = false;
+    if (stopping) sendingStop = false;
+    else sendingMotion = false;
     setActions();
   }
 }));

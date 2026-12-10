@@ -236,7 +236,7 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(self.history[-1], ("standby", "none", "target_changed", 0))
         self.assertEqual(self.device.trace, [])
 
-    def test_waiting_depth_cancels_on_stop_or_existing_session_deadline(self):
+    def test_waiting_depth_cancels_on_stop(self):
         self.sample = replace(self.sample, distance_m=None)
         self.session.arm(once=False)
         self.revoked = "operator_stop"
@@ -244,12 +244,41 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(self.history[-1], ("standby", "none", "operator_stop", 0))
         self.assertEqual(self.device.trace, [])
 
-        self.revoked = ""
-        self.tick(.10, distance_m=None)
+    def test_continuous_wait_has_no_single_step_trial_deadline(self):
+        self.sample = replace(self.sample, distance_m=None)
         self.session.arm(once=False)
-        self.tick(self.cfg.trial_timeout_s + .10, distance_m=2.0)
-        self.assertEqual(self.history[-1], ("standby", "none", "trial_timeout", 0))
+        self.tick(self.cfg.trial_timeout_s + .10)
+        self.assertEqual(self.history[-1], ("waiting_for_depth", "hold", "waiting_for_target_depth", 0))
         self.assertEqual(self.device.trace, [])
+        self.tick(.10, distance_m=2.0)
+        self.assertEqual(self.device.trace, ["claim"])
+
+    def test_single_step_still_has_trial_deadline(self):
+        self.sample = replace(self.sample, distance_m=1.5)
+        self.session.arm(once=True)
+        self.tick(self.cfg.trial_timeout_s + .10)
+        self.assertEqual(self.history[-1], ("standby", "none", "trial_timeout", 0))
+        self.assertEqual(self.gears(), [])
+
+    def test_continuous_session_holds_when_too_close_then_restarts_without_rearming(self):
+        self.entered_walking()
+        self.tick(.5)
+        self.tick(.10, distance_m=1.0)
+        self.assertEqual(self.history[-1], ("armed", "hold", "too_close", 1))
+        self.assertEqual(self.device.trace[-1], "stand")
+        self.assertTrue(self.session.active)
+
+        self.tick(self.cfg.trial_timeout_s + .10)
+        self.tick(.10, distance_m=None)
+        self.tick(self.cfg.perception_timeout_s + .10)
+        self.assertEqual(self.history[-1], ("armed", "hold", "waiting_for_target_depth", 1))
+        self.assertEqual(self.gears(), [("gait", .02, 0)])
+
+        self.tick(.10, distance_m=2.0)
+        self.tick(.50, distance_m=2.0)
+        self.assertEqual(self.gears(), [("gait", .02, 0)] * 2)
+        self.assertEqual(self.device.trace.count("claim"), 1)
+        self.assertNotIn("stop", self.device.trace)
 
     def test_depth_during_pose_settle_cannot_authorize_walking_or_step(self):
         self.session.arm(once=True)

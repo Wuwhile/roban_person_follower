@@ -94,9 +94,12 @@ class DashboardRequest(BaseHTTPRequestHandler):
                 success, reason = self.server.backend.tracking(command)
             else:
                 command = data["command"]
-                if command not in ("arm_once", "arm"):
+                if command not in ("arm_once", "arm", "stop"):
                     raise ValueError
-                success, reason = self.server.backend.arm_motion(command)
+                if command == "stop":
+                    success, reason = self.server.backend.stop_motion()
+                else:
+                    success, reason = self.server.backend.arm_motion(command)
         except (KeyError, ValueError, OverflowError):
             self.json(400, {"error": "invalid_distance_band" if self.path == "/api/distance" else "invalid_command"})
             return

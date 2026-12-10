@@ -79,7 +79,7 @@ class MotionSession:
             return
         self.track_id = sample.track_id
         self.steps = 0
-        self.until = now + self.cfg.trial_timeout_s
+        self.until = now + self.cfg.trial_timeout_s if once else float("inf")
         if wait_reason:
             self.waiting_for_depth = True
             self.report("waiting_for_depth", "hold", wait_reason)
@@ -134,7 +134,10 @@ class MotionSession:
         return FollowMotion(self.cfg, self.near_m, self.far_m).decide(now, sample, 0.0)
 
     def prepare_pitch(self):
-        if not self.device.head(0.0, self.permit, self.command_lock):
+        def permit_head():
+            return self.permit(allow_close=not self.once)
+
+        if not self.device.head(0.0, permit_head, self.command_lock):
             self.stop("head_pitch_revoked")
             return
         self.pose_since = self.clock()
@@ -142,12 +145,12 @@ class MotionSession:
         self.waiting_for_pitch_frame = False
         self.report("armed", "head", "setting_walk_pitch")
 
-    def permit(self):
+    def permit(self, *, allow_close=False):
         sample, revoked = self.inputs()
         now = self.clock()
         return (not revoked and sample is not None and sample.track_id == self.track_id
                 and sample.enabled and sample.bearing_deg is not None and sample.distance_m is not None
-                and sample.distance_m >= self.near_m - 1e-6
+                and (allow_close or sample.distance_m >= self.near_m - 1e-6)
                 and 0 <= now-sample.received <= self.cfg.perception_timeout_s and now < self.until)
 
     def permit_neutral(self, preparing=False):
@@ -258,12 +261,12 @@ class MotionSession:
         grace_open = (self.last_depth_at is not None
                       and now - self.last_depth_at < self.cfg.target_depth_grace_s)
         if intent.action != "stop":
-            if self.depth_paused and not grace_open:
+            if self.depth_paused and self.walking and not grace_open:
                 return Intent("stop", reason="target_depth_timeout")
             self.last_depth_at = sample.received
             self.depth_paused = False
         elif (intent.reason == "target_or_depth_lost"
-              and self.cfg.continuous_forward and not self.once
+              and not self.once
               and self.track_id is not None and sample.track_id == self.track_id
               and sample.bearing_deg is not None
               and abs(self.head) <= self.cfg.neutral_tolerance_deg):
@@ -271,7 +274,10 @@ class MotionSession:
                 return Intent("stop", reason="obstacle")
             if not sample.corridor.visible:
                 return Intent("stop", reason="forward_coverage_lost")
-            if self.cfg.target_depth_grace_s:
+            if not self.walking:
+                self.depth_paused = True
+                return Intent("hold", reason="waiting_for_target_depth")
+            if self.cfg.continuous_forward and self.cfg.target_depth_grace_s:
                 if not grace_open:
                     return Intent("stop", reason="target_depth_timeout")
                 self.depth_paused = True
@@ -318,7 +324,7 @@ class MotionSession:
             if sample is not None and sample.received > self.pitch_checked_at:
                 intent = self.initial_intent(now, sample)
                 reason = intent.reason
-                if intent.action != "stop":
+                if intent.action != "stop" or (reason == "too_close" and not self.once):
                     self.waiting_for_pitch_frame = False
                 elif reason == "too_close":
                     self.stop(reason)
@@ -329,16 +335,26 @@ class MotionSession:
                 return
 
         intent = self.motion_intent(now, sample)
-        if intent.action == "stop":
+        hold_too_close = intent.reason == "too_close" and not self.once
+        if intent.action == "stop" and not hold_too_close:
             self.stop(intent.reason)
             return
-        if self.step_since is not None or self.frame_after_settle(sample):
+        if not hold_too_close and (self.step_since is not None or self.frame_after_settle(sample)):
             self.record_range(sample)
         if now-self.last_audit >= .7:
             self.device.check_exclusive()
             if self.device.owner() != OWNER:
                 raise RuntimeError("BodyHub owner changed")
             self.last_audit = now
+
+        if hold_too_close:
+            self.last_depth_at = sample.received
+            self.depth_paused = False
+            self.range_samples.clear()
+            self.report("armed", "hold", "too_close")
+            if self.walking:
+                self.stand("too_close")
+            return
 
         if self.depth_paused:
             self.report("armed", "hold", intent.reason)

@@ -80,7 +80,8 @@ class RosDashboard:
             online = self.status is not None and self.status_sub.get_num_connections() > 0
             live_video = bool(self.jpeg) and now - self.last_image_at <= 2.0
             motion = self.motion if now - self.motion_at <= 2.0 else None
-            arm_error = self.motion_arm_error(online, motion)
+            motion_connected = self.motion_command.get_num_connections() > 0
+            arm_error = self.motion_arm_error(online, motion) if motion_connected else "motion_unavailable"
             arm_once_error = arm_error or self.single_step_error()
             return {
                 "online": online,
@@ -90,10 +91,11 @@ class RosDashboard:
                 "motion": motion,
                 "motion_arm_error": arm_error,
                 "motion_arm_once_error": arm_once_error,
+                "motion_stop_available": motion_connected,
             }
 
     def motion_arm_error(self, online, motion):
-        if not online or motion is None or self.motion_command.get_num_connections() == 0:
+        if not online or motion is None:
             return "motion_unavailable"
         if motion["hardware_enabled"] is not True:
             return motion["reason"] if motion["reason"] == "calibration_required" else "hardware_disabled"
@@ -119,6 +121,12 @@ class RosDashboard:
         if reason:
             return False, reason
         self.motion_command.publish(String(data=command))
+        return True, ""
+
+    def stop_motion(self):
+        if self.motion_command.get_num_connections() == 0:
+            return False, "motion_unavailable"
+        self.motion_command.publish(String(data="stop"))
         return True, ""
 
     def next_image(self, last):
