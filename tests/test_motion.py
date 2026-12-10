@@ -379,7 +379,7 @@ class SessionTest(unittest.TestCase):
     def test_bodyhub_stop_unconfirmed_blocks_rearming(self):
         self.entered_walking()
         self.device.stop_error = True
-        self.tick(.5, bearing_deg=None)
+        self.tick(.5, enabled=False)
         self.assertEqual(self.history[-1][0], "stop_unconfirmed")
         before = self.device.trace.copy()
         self.session.arm(False)
@@ -576,13 +576,58 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(self.history[-1], ("standby", "none", "obstacle", 1))
         self.assertEqual(len(self.gears()), 1)
 
-    def test_target_disappearance_stops_even_within_depth_recovery_window(self):
+    def test_short_target_disappearance_pauses_refill_then_resumes_same_track(self):
         self.entered_walking()
         self.tick(.5)
         self.tick(.07, distance_m=None)
         self.tick(.04, track_id=None, bearing_deg=None)
-        self.assertEqual(self.history[-1], ("standby", "none", "target_or_depth_lost", 1))
+        self.assertEqual(self.history[-1], ("waiting_for_target", "hold", "target_lost", 1))
         self.assertEqual(len(self.gears()), 1)
+        self.tick(.04, track_id=7, bearing_deg=0, distance_m=2.0)
+        self.assertEqual(self.gears(), [("gait", .02, 0)] * 2)
+        self.assertNotIn("stand", self.device.trace)
+
+    def test_continuous_motion_stands_after_target_loss_and_resumes_only_original_track(self):
+        self.entered_walking()
+        self.tick(.5)
+        self.tick(.30, track_id=None, bearing_deg=None, distance_m=None)
+        self.assertEqual(self.history[-1], ("waiting_for_target", "hold", "target_lost", 1))
+        self.assertEqual(self.device.trace[-1], "stand")
+        self.tick(1.0)
+        self.assertEqual(len(self.gears()), 1)
+        self.tick(.10, track_id=7, bearing_deg=0, distance_m=2.0)
+        self.tick(.50)
+        self.assertEqual(self.gears(), [("gait", .02, 0)] * 2)
+        self.assertEqual(self.device.trace.count("claim"), 1)
+
+    def test_waiting_for_original_target_still_exits_on_camera_timeout(self):
+        self.entered_walking()
+        self.tick(.5)
+        self.tick(.30, track_id=None, bearing_deg=None, distance_m=None)
+        self.assertEqual(self.history[-1][0], "waiting_for_target")
+        self.now += self.cfg.perception_timeout_s + .01
+        self.session.tick()
+        self.assertEqual(self.history[-1], ("standby", "none", "perception_timeout", 1))
+
+    def test_loss_during_pitch_preparation_waits_for_target_before_preparing_again(self):
+        self.session.cfg = replace(self.cfg, walk_head_pitch_deg=13)
+        self.session.arm(once=False)
+        self.tick(.10, track_id=None, bearing_deg=None, distance_m=None)
+        self.tick(.50)
+        self.assertEqual(self.history[-1], ("waiting_for_target", "hold", "target_lost", 0))
+        self.assertNotIn("head_confirmed", self.device.trace)
+        self.tick(.10, track_id=7, bearing_deg=0, distance_m=2.0)
+        self.tick(.50)
+        self.tick(.05)
+        self.assertEqual(self.gears(), [])
+        self.tick(.50)
+        self.assertEqual(self.gears(), [("gait", .02, 0)])
+
+    def test_single_step_still_stops_on_lost_target(self):
+        self.entered_walking(once=True)
+        self.tick(.5)
+        self.tick(.05, track_id=None, bearing_deg=None, distance_m=None)
+        self.assertEqual(self.history[-1], ("standby", "none", "target_or_depth_lost", 1))
 
     def test_track_changed_during_gait_authorization_stops_session(self):
         self.entered_walking()

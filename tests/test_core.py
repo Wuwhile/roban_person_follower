@@ -65,6 +65,17 @@ class DecisionTest(unittest.TestCase):
         track = Track(track_id, (center - 10, 0, center + 10, 40), distance)
         return self.follower.evaluate([track], 100)
 
+    def test_motion_mode_keeps_original_lock_through_empty_frames(self):
+        self.follower = Follower(Settings(), keep_lost_target=True)
+        self.follower.command("start")
+        self.assertEqual(self.decide(track_id=7).target.track_id, 7)
+        self.assertEqual(self.follower.evaluate([], 100).stop_reason, "target_lost")
+        self.assertEqual(self.decide(track_id=8).stop_reason, "target_lost")
+        self.assertEqual(self.decide(track_id=7).target.track_id, 7)
+        self.follower.command("end")
+        self.follower.command("start")
+        self.assertEqual(self.decide(track_id=8).target.track_id, 8)
+
     def test_commands_and_lock_release(self):
         self.assertEqual(self.decide().stop_reason, "idle")
         self.assertEqual(self.follower.command("start").stop_reason, "waiting_for_frame")

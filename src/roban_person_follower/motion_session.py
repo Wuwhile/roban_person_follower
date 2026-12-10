@@ -30,6 +30,8 @@ class MotionSession:
         self.command_lock = command_lock
         self.active = False
         self.waiting_for_depth = False
+        self.target_missing_since = None
+        self.restore_pitch_after_loss = False
         self.fault = False
         self.head = 0.0
         self.walking = False
@@ -88,6 +90,8 @@ class MotionSession:
 
     def begin(self, sample, once):
         self.waiting_for_depth = False
+        self.target_missing_since = None
+        self.restore_pitch_after_loss = False
         self.policy = FollowMotion(self.cfg, self.near_m, self.far_m)
         self.last_depth_at = sample.received
         self.depth_paused = False
@@ -171,6 +175,8 @@ class MotionSession:
 
     def stop(self, reason):
         phase = "estop" if reason == "estop" else "standby"
+        self.target_missing_since = None
+        self.restore_pitch_after_loss = False
         if self.waiting_for_depth:
             self.waiting_for_depth = False
             self.report(phase, reason=reason)
@@ -234,7 +240,7 @@ class MotionSession:
         self.range_samples.clear()
         self.report("armed", "walking_ready", "prepared_for_departure" if preparing else "")
 
-    def stand(self, reason="standing"):
+    def stand(self, reason="standing", *, restore_pitch=True):
         self.device.stand()
         self.clear_gait()
         self.walking = self.resuming_from_hold = False
@@ -242,7 +248,7 @@ class MotionSession:
         self.pose_since = self.clock()
         self.wait_since = self.ready_hold_until = None
         self.range_samples.clear()
-        if self.cfg.walk_head_pitch_deg:
+        if self.cfg.walk_head_pitch_deg and restore_pitch:
             self.prepare_pitch()
         else:
             self.report("armed", "hold", reason)
@@ -254,6 +260,32 @@ class MotionSession:
             self.update()
         except Exception as error:
             self.stop(f"bodyhub_error: {error}")
+
+    def audit_motion_authority(self, now):
+        if now-self.last_audit >= .7:
+            self.device.check_exclusive()
+            if self.device.owner() != OWNER:
+                raise RuntimeError("BodyHub owner changed")
+            self.last_audit = now
+
+    def wait_for_lost_target(self, now, sample):
+        if self.active:
+            self.audit_motion_authority(now)
+            if self.walking and (not sample.corridor.visible or sample.corridor.blocked):
+                self.stop("obstacle" if sample.corridor.blocked else "forward_coverage_lost")
+                return
+            if self.target_missing_since is None:
+                self.target_missing_since = self.last_depth_at if self.last_depth_at is not None else now
+                self.depth_paused = False
+                self.wait_since = self.forward_bearing = None
+                self.range_samples.clear()
+                if self.preparing_pitch or self.waiting_for_pitch_frame:
+                    self.preparing_pitch = self.waiting_for_pitch_frame = False
+                    self.restore_pitch_after_loss = bool(self.cfg.walk_head_pitch_deg)
+            if self.walking and now-self.target_missing_since >= self.cfg.target_depth_grace_s:
+                self.stand("target_lost", restore_pitch=False)
+                self.restore_pitch_after_loss = bool(self.cfg.walk_head_pitch_deg)
+        self.report("waiting_for_target", "hold", "target_lost")
 
     def motion_intent(self, now, sample):
         intent = self.policy.decide(now, sample, self.head)
@@ -297,6 +329,14 @@ class MotionSession:
             self.stop("target_changed")
             return
 
+        continuous = self.waiting_for_depth or not self.once
+        if (continuous and self.track_id is not None and sample is not None and sample.enabled
+                and 0 <= now-sample.received <= self.cfg.perception_timeout_s
+                and (sample.track_id is None or sample.bearing_deg is None)):
+            self.wait_for_lost_target(now, sample)
+            return
+        self.target_missing_since = None
+
         if self.waiting_for_depth:
             intent = self.initial_intent(now, sample)
             wait_reason = self.target_wait_reason(sample, intent)
@@ -308,6 +348,18 @@ class MotionSession:
                 self.report("waiting_for_depth", "hold", wait_reason)
             else:
                 self.begin(sample, once=False)
+            return
+
+        if self.restore_pitch_after_loss:
+            self.audit_motion_authority(now)
+            intent = self.initial_intent(now, sample)
+            if self.target_wait_reason(sample, intent) == "waiting_for_target_depth":
+                self.report("armed", "hold", "waiting_for_target_depth")
+            elif intent.action == "stop" and intent.reason != "too_close":
+                self.stop(intent.reason)
+            else:
+                self.restore_pitch_after_loss = False
+                self.prepare_pitch()
             return
 
         if self.preparing_pitch:
@@ -341,11 +393,7 @@ class MotionSession:
             return
         if not hold_too_close and (self.step_since is not None or self.frame_after_settle(sample)):
             self.record_range(sample)
-        if now-self.last_audit >= .7:
-            self.device.check_exclusive()
-            if self.device.owner() != OWNER:
-                raise RuntimeError("BodyHub owner changed")
-            self.last_audit = now
+        self.audit_motion_authority(now)
 
         if hold_too_close:
             self.last_depth_at = sample.received

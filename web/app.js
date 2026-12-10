@@ -20,6 +20,7 @@ const labels = {
   forward: "前进", hold: "保持", turn_left: "左转", turn_right: "右转", stop: "停车",
   idle: "待命", standby: "待机", shadow: "决策预览", armed: "运动已启用",
   waiting_for_depth: "持续跟随已开启",
+  waiting_for_target: "持续跟随 · 等待原目标",
   recovering: "正在确认站定",
   arming: "正在取得控制权", stopping: "正在停车", stop_unconfirmed: "停车回报未确认", estop: "急停",
   startup: "系统启动", frame_timeout: "相机数据超时", perception_timeout: "感知数据超时",
@@ -101,7 +102,7 @@ function render(data) {
   byId("tracking").textContent = online ? (status.enabled ? "运行中" : "待命") : "—";
   byId("decision").textContent = label(status.decision);
   byId("decision").dataset.tone = status.decision === "stop" ? "stop" : (status.decision ? "move" : "");
-  const motionStop = ["waiting_for_depth", "recovering", "stopping", "stop_unconfirmed", "estop"].includes(motion.phase)
+  const motionStop = ["waiting_for_depth", "waiting_for_target", "recovering", "stopping", "stop_unconfirmed", "estop"].includes(motion.phase)
     || (motion.phase === "standby" && motion.reason && motion.reason !== "startup");
   const motionHold = motion.phase === "armed" && motion.action === "hold" && motion.reason;
   const reason = motionStop || motionHold ? motion.reason : status.stop_reason;

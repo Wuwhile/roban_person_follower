@@ -125,8 +125,9 @@ def torso_distance(depth: np.ndarray, box: Box, min_coverage: float) -> Optional
 
 
 class Follower:
-    def __init__(self, settings: Settings):
+    def __init__(self, settings: Settings, *, keep_lost_target=False):
         self.settings = settings
+        self.keep_lost_target = keep_lost_target
         self.enabled = False
         self.track_id: Optional[int] = None
         self.idle_reason = "idle"
@@ -168,7 +169,7 @@ class Follower:
             if self.track_id is None:
                 target = self.select_target(tracks, image_width)
             elif self.enabled:
-                if not tracks:
+                if not tracks and not self.keep_lost_target:
                     self.track_id = None
                 return self.unavailable("target_lost")
         if not self.enabled:

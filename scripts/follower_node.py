@@ -68,7 +68,7 @@ class FollowerNode:
             depth_correction = DepthCorrection(**rospy.get_param("~depth_correction"))
         self.detector = PersonDetector(model, self.settings.inference_threads)
         self.tracker = PersonTracker(self.settings.min_depth_coverage, depth_correction)
-        self.follower = Follower(self.settings)
+        self.follower = Follower(self.settings, keep_lost_target=self.mode != "observe")
         self.target_pub = rospy.Publisher("target", Target, queue_size=1, latch=True)
         self.status_pub = rospy.Publisher("status", Status, queue_size=1, latch=True)
         self.debug_pub = rospy.Publisher("debug_image", Image, queue_size=1, latch=True)
