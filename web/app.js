@@ -102,6 +102,8 @@ function render(data) {
     motionHint = label(motionArmError);
   } else if (online && !motionArmError && motionArmOnceError === "target_depth_required") {
     motionHint = "可先开启持续跟随，深度恢复后才会发步";
+  } else if (online && !motionArmError && motionArmOnceError === "too_close") {
+    motionHint = "可先开启持续跟随，目标退到合适距离后才会发步";
   }
   byId("motion-hint").textContent = motionHint;
   byId("steps").textContent = Number.isInteger(motion.steps) ? String(motion.steps) : "—";

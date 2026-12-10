@@ -81,7 +81,7 @@ class RosDashboard:
             live_video = bool(self.jpeg) and now - self.last_image_at <= 2.0
             motion = self.motion if now - self.motion_at <= 2.0 else None
             arm_error = self.motion_arm_error(online, motion)
-            arm_once_error = arm_error or ("target_depth_required" if self.target["distance_m"] is None else "")
+            arm_once_error = arm_error or self.single_step_error()
             return {
                 "online": online,
                 "video": live_video,
@@ -103,8 +103,13 @@ class RosDashboard:
             return "tracking_required"
         if self.target is None or self.target["track_id"] is None:
             return "target_required"
+        return ""
+
+    def single_step_error(self):
         distance = self.target["distance_m"]
-        if distance is not None and distance < self.status["near_m"] - 1e-6:
+        if distance is None:
+            return "target_depth_required"
+        if distance < self.status["near_m"] - 1e-6:
             return "too_close"
         return ""
 

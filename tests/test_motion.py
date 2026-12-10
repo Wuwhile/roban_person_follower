@@ -203,6 +203,25 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(self.history[-1], ("standby", "none", "target_or_depth_lost", 0))
         self.assertEqual(self.device.trace, [])
 
+    def test_continuous_arm_can_wait_when_target_starts_too_close(self):
+        self.sample = replace(self.sample, distance_m=1.0, corridor=Corridor(False, True))
+        self.session.arm(once=False)
+        self.tick(.10)
+        self.assertEqual(self.history[-1], ("waiting_for_depth", "hold", "too_close", 0))
+        self.assertEqual(self.device.trace, [])
+
+        self.tick(.10, distance_m=2.0, corridor=Corridor(True, False))
+        self.assertEqual(self.device.trace, ["claim"])
+        self.tick(.5)
+        self.tick(.5)
+        self.assertEqual(self.gears(), [("gait", .02, 0)])
+
+    def test_arm_once_remains_blocked_by_too_close(self):
+        self.sample = replace(self.sample, distance_m=1.0)
+        self.session.arm(once=True)
+        self.assertEqual(self.history[-1], ("standby", "none", "too_close", 0))
+        self.assertEqual(self.device.trace, [])
+
     def test_waiting_depth_does_not_transfer_motion_permission_to_new_target(self):
         self.sample = replace(self.sample, distance_m=None)
         self.session.arm(once=False)

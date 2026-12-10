@@ -69,19 +69,19 @@ class MotionSession:
         if revoked:
             self.report("standby", reason=revoked)
             return
-        wait_for_depth = not once and self.target_missing_depth(sample, intent)
-        if intent.action == "stop" and not wait_for_depth:
+        wait_reason = "" if once else self.target_wait_reason(sample, intent)
+        if intent.action == "stop" and not wait_reason:
             self.report("standby", reason=intent.reason)
             return
-        if not self.corridor_allows_start(sample):
+        if wait_reason != "too_close" and not self.corridor_allows_start(sample):
             self.report("standby", reason="initial_corridor_not_clear")
             return
         self.track_id = sample.track_id
         self.steps = 0
         self.until = now + self.cfg.trial_timeout_s
-        if wait_for_depth:
+        if wait_reason:
             self.waiting_for_depth = True
-            self.report("waiting_for_depth", "hold", "waiting_for_target_depth")
+            self.report("waiting_for_depth", "hold", wait_reason)
             return
         self.begin(sample, once)
 
@@ -118,9 +118,12 @@ class MotionSession:
         return bool(self.cfg.walk_head_pitch_deg) or (sample.corridor.visible and not sample.corridor.blocked)
 
     @staticmethod
-    def target_missing_depth(sample, intent):
-        return (intent.reason == "target_or_depth_lost" and sample.track_id is not None
-                and sample.bearing_deg is not None)
+    def target_wait_reason(sample, intent):
+        if sample is None or sample.track_id is None or sample.bearing_deg is None:
+            return ""
+        if intent.reason == "target_or_depth_lost":
+            return "waiting_for_target_depth"
+        return "too_close" if intent.reason == "too_close" else ""
 
     def initial_intent(self, now, sample):
         # Only the head can be commanded until the camera reaches its calibrated pose.
@@ -287,16 +290,15 @@ class MotionSession:
 
         if self.waiting_for_depth:
             intent = self.initial_intent(now, sample)
-            if (intent.action == "stop" and intent.reason != "too_close"
-                    and not self.target_missing_depth(sample, intent)):
+            wait_reason = self.target_wait_reason(sample, intent)
+            if intent.action == "stop" and not wait_reason:
                 self.stop(intent.reason)
-            elif not self.corridor_allows_start(sample):
+            elif wait_reason != "too_close" and not self.corridor_allows_start(sample):
                 self.stop("initial_corridor_not_clear")
-            elif intent.action != "stop":
-                self.begin(sample, once=False)
+            elif wait_reason:
+                self.report("waiting_for_depth", "hold", wait_reason)
             else:
-                reason = "too_close" if intent.reason == "too_close" else "waiting_for_target_depth"
-                self.report("waiting_for_depth", "hold", reason)
+                self.begin(sample, once=False)
             return
 
         if self.preparing_pitch:
