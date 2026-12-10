@@ -18,6 +18,7 @@ const labels = {
   forward: "前进", hold: "保持", turn_left: "左转", turn_right: "右转", stop: "停车",
   idle: "待命", standby: "待机", shadow: "决策预览", armed: "运动已启用",
   waiting_for_depth: "持续跟随已开启",
+  recovering: "正在确认站定",
   arming: "正在取得控制权", stopping: "正在停车", stop_unconfirmed: "停车回报未确认", estop: "急停",
   startup: "系统启动", frame_timeout: "相机数据超时", perception_timeout: "感知数据超时",
   waiting_for_frame: "等待新帧", target_lost: "目标丢失", target_ambiguous: "目标不明确",
@@ -34,6 +35,8 @@ const labels = {
   prepared_for_departure: "目标正在远离，已提前准备起步",
   walking_ready_hold: "短时保留行走就绪", walking_resume_retry: "步态请求未恢复，重新准备起步",
   approach_braking: "接近目标，提前收步", bodyhub_cycle_ended: "BodyHub 结束当前步态段",
+  walking_feedback_timeout: "步态结束反馈超时", walking_feedback_recovered: "已确认站定，等待新画面恢复跟随",
+  gait_request_timeout: "等待步态请求超时", trial_timeout: "跟随会话超时", single_step_complete: "单步完成",
   turn_pending: "等待偏角稳定", distance_band: "进入跟随距离区间", standing: "站定",
   invalid_distance_band: "请输入大于零的距离，上限须高于下限。",
   follower_unavailable: "跟随节点暂不可用。", request_failed: "请求失败，请检查连接。",
@@ -91,7 +94,8 @@ function render(data) {
   byId("tracking").textContent = online ? (status.enabled ? "运行中" : "待命") : "—";
   byId("decision").textContent = label(status.decision);
   byId("decision").dataset.tone = status.decision === "stop" ? "stop" : (status.decision ? "move" : "");
-  const motionStop = ["waiting_for_depth", "stopping", "stop_unconfirmed", "estop"].includes(motion.phase);
+  const motionStop = ["waiting_for_depth", "recovering", "stopping", "stop_unconfirmed", "estop"].includes(motion.phase)
+    || (motion.phase === "standby" && motion.reason && motion.reason !== "startup");
   const motionHold = motion.phase === "armed" && motion.action === "hold" && motion.reason;
   const reason = motionStop || motionHold ? motion.reason : status.stop_reason;
   byId("stop-reason").textContent = label(reason);

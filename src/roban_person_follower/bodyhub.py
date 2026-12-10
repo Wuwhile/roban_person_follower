@@ -370,6 +370,16 @@ class BodyHub:
                 moving = False
         return False
 
+    def log_gait_feedback_timeout(self, since, last_command, now):
+        walking = [(round(timestamp - since, 3), int(moving))
+                   for timestamp, moving in list(self.walking) if timestamp >= since - 0.3]
+        requests = [round(timestamp - since, 3) for timestamp in list(self.requests) if timestamp >= since - 0.3]
+        self.ros.logwarn(
+            "Gait feedback timeout: stream age %.3fs, last command +%.3fs, BodyHub state %s; "
+            "WalkingStatus offsets %s, gait request offsets %s",
+            now - since, last_command - since, self.hub_state, walking, requests,
+        )
+
     def stand(self):
         if self.owner() != OWNER:
             raise RuntimeError("Cannot request stop from a different BodyHub owner")

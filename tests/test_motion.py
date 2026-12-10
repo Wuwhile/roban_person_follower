@@ -94,8 +94,10 @@ class MockDevice:
         self.request = True
         self.before_gait = lambda: None
         self.stop_error = False
+        self.stand_error = False
         self.current_owner = OWNER
         self.head_error = False
+        self.feedback_timeouts = []
 
     def claim(self, permit):
         if not permit():
@@ -140,8 +142,13 @@ class MockDevice:
     def gait_finished(self, start, *, after=None):
         return self.done
 
+    def log_gait_feedback_timeout(self, since, last_command, now):
+        self.feedback_timeouts.append((since, last_command, now))
+
     def stand(self):
         self.trace.append("stand")
+        if self.stand_error:
+            raise RuntimeError("stand unconfirmed")
 
     def close(self):
         self.trace.append("stop")
@@ -350,11 +357,50 @@ class SessionTest(unittest.TestCase):
         self.assertEqual(before, self.device.trace)
 
     def test_request_consumption_and_failed_cycle(self):
+        self.device.started = False
         self.entered_walking()
         self.tick(.5)
         self.tick(4.6)
         self.assertEqual(self.history[-1][2], "walking_feedback_timeout")
         self.assertEqual(len(self.gears()), 1)
+
+    def test_forward_feedback_timeout_recovers_once_before_turning(self):
+        self.session.cfg = replace(self.cfg, head_tracking=False, yaw_tolerance_deg=6, yaw_hysteresis_deg=1.5)
+        self.entered_walking()
+        self.tick(.5)
+        self.tick(.5)
+        self.tick(.1, bearing_deg=11)
+        self.tick(.5)
+        self.tick(4.0)
+        self.assertEqual(self.history[-1], ("armed", "hold", "walking_feedback_recovered", 2))
+        self.assertEqual(self.gears(), [("gait", .02, 0)] * 2)
+        self.assertEqual(self.device.trace[-1], "stand")
+        self.assertEqual(len(self.device.feedback_timeouts), 1)
+        self.assertTrue(self.session.active)
+
+        self.tick(.20)
+        self.assertEqual(self.gears(), [("gait", .02, 0)] * 2)
+        self.tick(.30)
+        self.tick(.50)
+        self.assertEqual(self.gears()[-1], ("gait", 0, 4))
+        self.tick(4.6)
+        self.assertEqual(self.history[-1], ("standby", "none", "walking_feedback_timeout", 3))
+        self.assertEqual(self.device.trace.count("stand"), 1)
+
+    def test_unconfirmed_feedback_recovery_exits_and_does_not_send_another_step(self):
+        self.entered_walking()
+        self.tick(.5)
+        self.device.stand_error = self.device.stop_error = True
+        self.tick(4.6)
+        self.assertEqual(self.history[-1][0], "stop_unconfirmed")
+        self.assertEqual(self.gears(), [("gait", .02, 0)])
+
+    def test_single_step_still_exits_on_missing_end_feedback(self):
+        self.entered_walking(once=True)
+        self.tick(.5)
+        self.tick(4.6)
+        self.assertEqual(self.history[-1], ("standby", "none", "walking_feedback_timeout", 1))
+        self.assertNotIn("stand", self.device.trace)
 
     def test_continuous_forward_replenishes_and_drains_before_standing(self):
         self.entered_walking()

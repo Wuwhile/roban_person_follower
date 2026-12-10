@@ -153,6 +153,8 @@ rostopic pub -1 /person_follower/motion_command std_msgs/String "data: 'arm_once
 
 `start_lookahead_s` 在同一目标远离时允许提前进入行走准备姿态，目标实际越过保持区间上限后才可发步。步态确认结束后，`walking_ready_hold_s` 允许短时保留行走就绪。若这时目标离开保持区间且 BodyHub 恢复请求，直接续步。步态请求未恢复时，节点站定后重新进入行走姿态。上述预测和就绪保留参数设为 0 可关闭，`arm_once` 仍按单步流程运行。
 
+持续跟随已收到行走开始反馈、但等待该段结束超时，可在同一会话内恢复一次。节点先向 BodyHub 申请停步，确认回到 `ready` 后，再等待同一目标的新画面和新步态请求。停步无法确认、目标丢失或再次超时会退出会话。诊断日志记录超时附近的 `WalkingStatus` 和步态请求。
+
 ```bash
 rostopic echo /person_follower/motion_status
 rostopic pub -1 /person_follower/motion_command std_msgs/String "data: 'arm'"

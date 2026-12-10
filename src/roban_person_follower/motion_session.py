@@ -46,6 +46,7 @@ class MotionSession:
         self.range_samples = deque(maxlen=24)
         self.ready_hold_until = None
         self.resuming_from_hold = False
+        self.feedback_recovery_used = False
         self.pose_since = 0
         self.pitch_checked_at = 0
         self.preparing_pitch = False
@@ -93,6 +94,7 @@ class MotionSession:
         self.range_samples.clear()
         self.ready_hold_until = None
         self.resuming_from_hold = False
+        self.feedback_recovery_used = False
         self.report("arming")
         try:
             self.device.claim(self.permit)
@@ -231,6 +233,7 @@ class MotionSession:
 
     def stand(self, reason="standing"):
         self.device.stand()
+        self.clear_gait()
         self.walking = self.resuming_from_hold = False
         self.head = 0.0
         self.pose_since = self.clock()
@@ -358,7 +361,7 @@ class MotionSession:
                     self.stop("single_step_complete")
                 return
             if now-self.step_since > self.cfg.step_timeout_s:
-                self.stop("walking_feedback_timeout")
+                self.handle_feedback_timeout(now)
             return
 
         if self.depth_paused or not self.frame_after_settle(sample):
@@ -417,7 +420,7 @@ class MotionSession:
                 self.report("armed", "step_complete", reason)
             return
         if now - self.step_since > self.cfg.step_timeout_s:
-            self.stop("walking_feedback_timeout")
+            self.handle_feedback_timeout(now)
             return
         if self.depth_paused:
             return
@@ -434,6 +437,31 @@ class MotionSession:
                 and not self.device.gait_started(self.forward_since)):
             return
         self.send_gait(now, sample, intent, stream=True)
+
+    def handle_feedback_timeout(self, now):
+        since = self.forward_since if self.forward_since is not None else self.step_since
+        self.device.log_gait_feedback_timeout(since, self.step_since, now)
+        if self.once or self.feedback_recovery_used or not self.device.gait_started(since):
+            self.stop("walking_feedback_timeout")
+            return
+        sample, revoked = self.inputs()
+        if revoked:
+            self.stop(revoked)
+            return
+        intent = self.policy.decide(self.clock(), sample, self.head)
+        if intent.action == "stop":
+            self.stop(intent.reason)
+            return
+        if self.track_id is None or sample.track_id != self.track_id:
+            self.stop("target_changed")
+            return
+        if not sample.corridor.visible:
+            self.stop("forward_coverage_lost")
+            return
+        self.feedback_recovery_used = True
+        self.report("recovering", "hold", "walking_feedback_timeout")
+        # The driver's stop and ready feedback must complete before any new gait is considered.
+        self.stand("walking_feedback_recovered")
 
     def forward_yaw(self, sample):
         bearing = sample.bearing_deg + self.head
