@@ -21,16 +21,22 @@ from roban_person_follower.bodyhub import BodyHub
 from roban_person_follower.core import Settings, usable_distance
 from roban_person_follower.image import decode_image
 from roban_person_follower.model import ros_data_dir
-from roban_person_follower.motion_policy import CorridorCheck, FollowMotion, MotionSettings, Perception, image_bearing
+from roban_person_follower.motion_policy import (
+    Corridor, CorridorCheck, FollowMotion, MotionSettings, Perception, image_bearing,
+)
 from roban_person_follower.motion_session import MotionSession
 from roban_person_follower.msg import Status, Target
 
 
 class MotionNode:
     def __init__(self):
+        self.field_test = rospy.get_param("~mode", "live") == "field_test"
         defaults = MotionSettings()
-        self.cfg = MotionSettings(**{field.name: rospy.get_param("~"+field.name, getattr(defaults, field.name))
-                                     for field in fields(defaults)})
+        profile = {field.name: rospy.get_param("~"+field.name, getattr(defaults, field.name))
+                   for field in fields(defaults)}
+        if self.field_test:
+            profile.update(walk_head_pitch_deg=0.0, head_tracking=False)
+        self.cfg = MotionSettings(**profile)
         self.near = float(rospy.get_param("~near_m", Settings().near_m))
         self.far = float(rospy.get_param("~far_m", Settings().far_m))
         if not 0 < self.near < self.far:
@@ -42,12 +48,13 @@ class MotionNode:
         self.revoked = ""
         self.pending_band = None
         self.sample = None
+        self.sample_stamp = None
         self.follower_enabled = False
         self.camera = None
         self.camera_key = None
         self.color_intrinsics = None
-        self.depth_source = rospy.get_param("~obstacle_depth_source", "registered")
-        if self.depth_source not in ("registered", "raw"):
+        self.depth_source = "operator" if self.field_test else rospy.get_param("~obstacle_depth_source", "registered")
+        if not self.field_test and self.depth_source not in ("registered", "raw"):
             raise ValueError("obstacle_depth_source must be registered or raw")
         self.state_guard = None
         state_dir = Path(rospy.get_param("~state_dir", "") or ros_data_dir()).expanduser()
@@ -64,7 +71,7 @@ class MotionNode:
         self.writer.writerow(("ros_time_s", "monotonic_s", "phase", "action", "reason", "steps"))
         self.log.flush()
         self.device = self.session = None
-        if self.enable_motion and self.calibrated:
+        if self.enable_motion and (self.calibrated or self.field_test):
             import fcntl
             state_dir.mkdir(parents=True, exist_ok=True)
             self.state_guard = (state_dir/"motion.lock").open("a")
@@ -77,6 +84,15 @@ class MotionNode:
         self.status_sub = rospy.Subscriber("status", Status, self.receive_status, queue_size=5)
         self.command_sub = rospy.Subscriber("command", String, self.receive_follower_command, queue_size=5)
         self.motion_sub = rospy.Subscriber("motion_command", String, self.receive_motion_command, queue_size=5)
+        if self.field_test:
+            self.color_info_sub = rospy.Subscriber("obstacle_color_info", CameraInfo, self.receive_color_info,
+                                                   queue_size=1)
+            self.target_sub = rospy.Subscriber("target", Target, self.receive_target, queue_size=3)
+        else:
+            self.subscribe_to_obstacle_depth()
+        self.notify("estop" if self.estop else "standby", "none", "startup", 0)
+
+    def subscribe_to_obstacle_depth(self):
         if self.depth_source == "raw":
             self.color_info_sub = rospy.Subscriber("obstacle_color_info", CameraInfo, self.receive_color_info,
                                                    queue_size=1)
@@ -90,7 +106,6 @@ class MotionNode:
             [self.target_sub, self.depth_sub], queue_size=12, slop=Settings().sync_slop_s,
         )
         self.sync.registerCallback(self.receive_pair)
-        self.notify("estop" if self.estop else "standby", "none", "startup", 0)
 
     def receive_status(self, msg):
         with self.lock:
@@ -111,7 +126,7 @@ class MotionNode:
             self.near, self.far = self.pending_band
             self.pending_band = None
         if self.session:
-            if self.session.active:
+            if self.session.engaged:
                 self.session.stop("distance_band_changed")
             self.session.near_m, self.session.far_m = self.near, self.far
         self.preview = FollowMotion(self.cfg, self.near, self.far)
@@ -161,28 +176,49 @@ class MotionNode:
         with self.lock:
             self.color_intrinsics = (msg.header.frame_id, fx, cx) if usable else None
 
+    def sample_time(self, *stamps):
+        received = monotonic()
+        now = rospy.Time.now()
+        age = max((now-stamp).to_sec() for stamp in stamps)
+        if min(stamp.to_sec() for stamp in stamps) > 0 and -Settings().sync_slop_s <= age <= self.cfg.perception_timeout_s:
+            return received - max(0, age)
+        return None
+
+    def receive_target(self, target):
+        received = self.sample_time(target.header.stamp)
+        with self.lock:
+            color = self.color_intrinsics
+        if received is not None:
+            # The on-site operator checks the path. Target depth still comes from the RGB-D follower.
+            self.store_target(target, color, Corridor(visible=True, blocked=False), received)
+
     def receive_pair(self, target, depth):
-        stamp = rospy.Time.now()
-        age = max((stamp-target.header.stamp).to_sec(), (stamp-depth.header.stamp).to_sec())
-        if min(target.header.stamp.to_sec(), depth.header.stamp.to_sec()) <= 0:
-            return
-        if not -Settings().sync_slop_s <= age <= self.cfg.perception_timeout_s:
+        received = self.sample_time(target.header.stamp, depth.header.stamp)
+        if received is None:
             return
         with self.lock:
             camera, key, color = self.camera, self.camera_key, self.color_intrinsics
-        if camera is None or color is None or color[0] != target.header.frame_id or key[0] != depth.header.frame_id:
+        if camera is None or key[0] != depth.header.frame_id:
             return
         try:
             corridor = camera.measure(decode_image(depth))
         except (TypeError, ValueError):
             return
-        bearing = image_bearing(target.bbox_xyxy, color[1], color[2]) if target.valid else None
+        self.store_target(target, color, corridor, received)
+
+    def store_target(self, target, color, corridor, received):
+        if color is None or target.header.frame_id != color[0]:
+            return
+        track_id = target.track_id if target.valid and target.track_id >= 0 else None
+        bearing = image_bearing(target.bbox_xyxy, color[1], color[2]) if track_id is not None else None
         if bearing is not None and not -90 < bearing < 90:
             bearing = None
         distance = target.distance_m if target.distance_valid and usable_distance(target.distance_m) else None
-        sample = Perception(monotonic()-max(0, age), True, distance, bearing, corridor)
+        sample = Perception(received, True, distance, bearing, corridor, track_id)
         with self.lock:
-            self.sample = sample
+            if self.sample_stamp is None or target.header.stamp > self.sample_stamp:
+                self.sample = sample
+                self.sample_stamp = target.header.stamp
 
     def inputs(self):
         with self.lock:
@@ -210,12 +246,12 @@ class MotionNode:
             else:
                 self.notify("estop", "none", "estop", 0)
         elif value == "stop":
-            if self.session and (self.session.active or self.session.fault):
+            if self.session and (self.session.engaged or self.session.fault):
                 self.session.stop("estop" if self.estop else "operator_stop")
             elif not self.estop:
                 self.notify("standby", "none", "operator_stop", 0)
         elif value == "reset_estop":
-            if self.session and (self.session.active or self.session.fault
+            if self.session and (self.session.engaged or self.session.fault
                                  or not self.hub_idle()):
                 return
             with self.lock:
@@ -226,7 +262,7 @@ class MotionNode:
                 self.revoked = ""
             self.notify("standby", "none", "manual_reset", 0)
         elif not self.session:
-            self.notify("standby", "none", "calibration_required" if not self.calibrated
+            self.notify("standby", "none", "calibration_required" if not (self.calibrated or self.field_test)
                         else "hardware_disabled", 0)
         else:
             with self.lock:
@@ -262,7 +298,7 @@ class MotionNode:
                 rospy.rostime.wallsleep(.04)
         finally:
             try:
-                if self.session and (self.session.active or self.session.fault):
+                if self.session and (self.session.engaged or self.session.fault):
                     self.session.stop("shutdown")
             finally:
                 self.log.close()

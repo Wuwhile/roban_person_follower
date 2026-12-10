@@ -68,7 +68,7 @@ class DashboardRequest(BaseHTTPRequestHandler):
         if origin is not None and origin.lower() != "http://" + self.headers["Host"].lower():
             self.json(403, {"error": "cross_origin_request"})
             return
-        if self.path not in ("/api/distance", "/api/tracking"):
+        if self.path not in ("/api/distance", "/api/tracking", "/api/motion"):
             self.json(404, {"error": "not_found"})
             return
         if self.headers.get_content_type() != "application/json":
@@ -87,11 +87,16 @@ class DashboardRequest(BaseHTTPRequestHandler):
                         and isfinite(near) and isfinite(far) and 0 < near < far):
                     raise ValueError
                 success, reason = self.server.backend.set_distance(near, far)
-            else:
+            elif self.path == "/api/tracking":
                 command = data["command"]
                 if command not in ("start", "stop", "end"):
                     raise ValueError
                 success, reason = self.server.backend.tracking(command)
+            else:
+                command = data["command"]
+                if command not in ("arm_once", "arm"):
+                    raise ValueError
+                success, reason = self.server.backend.arm_motion(command)
         except (KeyError, ValueError, OverflowError):
             self.json(400, {"error": "invalid_distance_band" if self.path == "/api/distance" else "invalid_command"})
             return

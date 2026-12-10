@@ -4,23 +4,32 @@ const nearInput = byId("near");
 const farInput = byId("far");
 const camera = byId("camera");
 const commands = Array.from(document.querySelectorAll("[data-command]"));
+const motionCommands = Array.from(document.querySelectorAll("[data-motion]"));
 let online = false;
 let editing = false;
 let saving = false;
+let sendingMotion = false;
+let motionArmError = "motion_unavailable";
+let motionArmOnceError = motionArmError;
 let cameraRetryAt = 0;
 
 const labels = {
-  observe: "观察模式", live: "真机模式",
+  observe: "观察模式", live: "真机模式", field_test: "现场实测 · 人工看护",
   forward: "前进", hold: "保持", turn_left: "左转", turn_right: "右转", stop: "停车",
   idle: "待命", standby: "待机", shadow: "决策预览", armed: "运动已启用",
+  waiting_for_depth: "持续跟随已开启",
   arming: "正在取得控制权", stopping: "正在停车", stop_unconfirmed: "停车回报未确认", estop: "急停",
   startup: "系统启动", frame_timeout: "相机数据超时", perception_timeout: "感知数据超时",
   waiting_for_frame: "等待新帧", target_lost: "目标丢失", target_ambiguous: "目标不明确",
   ambiguous_target: "目标不明确", target_or_depth_lost: "目标或深度丢失", invalid_depth: "深度无效",
+  waiting_for_target_depth: "暂停发步，等待目标深度", target_depth_timeout: "目标深度恢复超时",
+  target_changed: "目标轨迹变更",
   invalid_frame: "相机帧错误", inference_error: "检测失败", too_close: "目标过近",
   operator_stop: "操作员停车", operator_end: "操作员释放目标", obstacle: "前方有障碍",
   forward_coverage_lost: "前方深度覆盖不足", distance_band_changed: "已调整距离区间",
   calibration_required: "待现场标定", hardware_disabled: "步态未启用",
+  motion_unavailable: "步态节点未连接", motion_busy: "步态会话已启用或尚未回到待机",
+  tracking_required: "请先开始识别", target_required: "等待锁定目标", target_depth_required: "等待目标的有效深度",
   walking_ready: "行走准备就绪", step_complete: "步态完成", head: "头部调整",
   invalid_distance_band: "请输入大于零的距离，上限须高于下限。",
   follower_unavailable: "跟随节点暂不可用。", request_failed: "请求失败，请检查连接。",
@@ -56,6 +65,10 @@ camera.addEventListener("error", () => {
 function setActions() {
   byId("save").disabled = !online || saving;
   commands.forEach((button) => { button.disabled = !online; });
+  motionCommands.forEach((button) => {
+    const reason = button.dataset.motion === "arm_once" ? motionArmOnceError : motionArmError;
+    button.disabled = !online || sendingMotion || Boolean(reason);
+  });
 }
 
 function render(data) {
@@ -63,6 +76,8 @@ function render(data) {
   const status = data.status || {};
   const target = data.target || {};
   const motion = data.motion || {};
+  motionArmError = data.motion_arm_error ?? "motion_unavailable";
+  motionArmOnceError = data.motion_arm_once_error ?? motionArmError;
   byId("connection").classList.toggle("online", online);
   byId("connection-label").textContent = online ? "机器人已连接" : "等待机器人";
   byId("mode").textContent = status.mode ? label(status.mode) : "等待数据";
@@ -72,11 +87,18 @@ function render(data) {
   byId("tracking").textContent = online ? (status.enabled ? "运行中" : "待命") : "—";
   byId("decision").textContent = label(status.decision);
   byId("decision").dataset.tone = status.decision === "stop" ? "stop" : (status.decision ? "move" : "");
-  const motionStop = ["stopping", "stop_unconfirmed", "estop"].includes(motion.phase);
+  const motionStop = ["waiting_for_depth", "stopping", "stop_unconfirmed", "estop"].includes(motion.phase);
   const reason = motionStop ? motion.reason : status.stop_reason;
   byId("stop-reason").textContent = label(reason);
   const motionAction = motion.action && motion.action !== "none" ? " · " + label(motion.action) : "";
   byId("motion").textContent = motion.phase ? label(motion.phase) + motionAction : (online ? "未启用" : "—");
+  let motionHint = "";
+  if (online && motionArmError && motionArmError !== "motion_busy") {
+    motionHint = label(motionArmError);
+  } else if (online && !motionArmError && motionArmOnceError === "target_depth_required") {
+    motionHint = "可先开启持续跟随，深度恢复后才会发步";
+  }
+  byId("motion-hint").textContent = motionHint;
   byId("steps").textContent = Number.isInteger(motion.steps) ? String(motion.steps) : "—";
   if (Number.isFinite(status.near_m) && Number.isFinite(status.far_m)) {
     byId("applied-band").textContent = status.near_m.toFixed(2) + "–" + status.far_m.toFixed(2) + " m";
@@ -157,6 +179,21 @@ commands.forEach((button) => button.addEventListener("click", async () => {
     feedback("tracking-feedback", button.textContent + "指令已发送");
   } catch (error) {
     feedback("tracking-feedback", labels[error.message] || label("request_failed"), true);
+  }
+}));
+
+motionCommands.forEach((button) => button.addEventListener("click", async () => {
+  if (button.disabled) return;
+  sendingMotion = true;
+  setActions();
+  try {
+    await post("/api/motion", { command: button.dataset.motion });
+    feedback("tracking-feedback", button.textContent + "指令已发送");
+  } catch (error) {
+    feedback("tracking-feedback", labels[error.message] || label("request_failed"), true);
+  } finally {
+    sendingMotion = false;
+    setActions();
   }
 }));
 

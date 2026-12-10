@@ -1,6 +1,6 @@
 # Roban 人体跟随
 
-本包在 Ubuntu 20.04 / ROS Noetic 的 Roban NUC 上处理 D435 RGB-D 数据。YOLOX-Nano 检测人体，ByteTrack 关联轨迹，躯干区域的有效深度中位数给出距离。`observe` 与 `live` 共用感知处理链。默认运行 `observe`。
+本包在 Ubuntu 20.04 / ROS Noetic 的 Roban NUC 上处理 D435 RGB-D 数据。YOLOX-Nano 检测人体，ByteTrack 关联轨迹，躯干区域的有效深度中位数给出距离。`observe`、`live` 和 `field_test` 共用感知处理链。默认运行 `observe`。
 
 ## 在 Roban 上部署
 
@@ -57,6 +57,19 @@ ssh -NT -L 127.0.0.1:18080:127.0.0.1:8080 lemon@ROBAN_HOST
 
 ## 阶段二受监督跟随
 
+`mode:=field_test` 用于现场人工看护的持续跟随实测。实测沿用头部归中和原厂 BodyHub，`GetFollowHeadFeedback` 和避障走廊标定均为可选。这个模式下由现场操作员观察行走路径并值守实体急停，软件使用 RGB-D 目标距离进行定距控制，继续检查目标身份、感知新鲜度、步态反馈和停机状态。网页显示「现场实测 · 人工看护」。
+
+当前 Roban 真机用的测距校正备份在 `config/site-depth-preview.yaml`。部署到原标定机器人时可将它复制到下面的路径。若控制台已单独运行，直接启动跟随节点。第一版走测使用 `0.95–1.08 m` 保持区间，可在网页点「约 1 米」并应用。
+
+```bash
+roslaunch roban_person_follower follower.launch mode:=field_test enable_motion:=true \
+  depth_profile:="$HOME/.ros/roban_person_follower/site-depth-preview.yaml"
+rostopic pub -1 /person_follower/command std_msgs/String "data: 'start'"
+rostopic pub -1 /person_follower/motion_command std_msgs/String "data: 'arm'"
+```
+
+使用网页的「停止」或发送 `stop` 停步。实体急停在现场操作。下面的标定流程用于带自动障碍停车的 `live` 模式。
+
 `observe` 保持阶段一输出。`live` 默认显示阶段二的头身和障碍判断，默认配置禁止发步。真机运动需要实测后的配置 `field_calibrated: true`、显式 `enable_motion:=true` 和操作员的 `arm_once` 或 `arm`。选择空旷平整场地，并让现场操作员值守实体急停。软件急停命令用于功能验证。
 
 ### 现场标定
@@ -76,7 +89,9 @@ rosrun roban_person_follower mount_survey.py --height 0.64 \
 
 ### 人体测距校正
 
-卷尺对照发现系统偏差时，可通过 `depth_profile:=/absolute/path/site-depth.yaml` 为 `observe` 和 `live` 加载同一份现场校正。YAML 字段为 `inverse_scale`、`inverse_offset_per_m`、`raw_min_m` 和 `raw_max_m`。用已知箱面距离、姿态和像素位置换算实际轴向深度，再拟合 `1 / (inverse_scale / raw_m + inverse_offset_per_m)`。上下限来自采样的原始深度范围，需用独立距离和工作俯角的人体样本验证。
+卷尺对照发现系统偏差时，可通过 `depth_profile:=/absolute/path/site-depth.yaml` 为三种运行模式加载同一份现场校正。YAML 字段为 `inverse_scale`、`inverse_offset_per_m`、`raw_min_m` 和 `raw_max_m`。用已知箱面距离、姿态和像素位置换算实际轴向深度，再拟合 `1 / (inverse_scale / raw_m + inverse_offset_per_m)`。上下限来自采样的原始深度范围，需用独立距离和工作俯角的人体样本验证。
+
+现场可用 `near_points_m` 补充近距人体实测点，每个点为 `[原始深度, 校正距离]`，单位为米。近距点之间使用线性插值，首点位于 `raw_min_m`，末点接入反深度公式。
 
 校正使用躯干区域的深度中位数，超出校正范围时目标深度无效，控制进入停车状态。原始深度障碍判断的几何与覆盖率仍按现场标定配置分别验证。可先在 `observe` 中核对校正后的距离及决策。
 
@@ -130,6 +145,8 @@ rostopic pub -1 /person_follower/motion_command std_msgs/String "data: 'arm_once
 
 示例运动配置用 `head_tracking: false` 保持头部偏航归中，俯仰使用行走配置。目标偏角超过 `yaw_tolerance_deg`（示例为 6°）时停止补步，等待当前步态结束。偏角持续 `turn_delay_s` 后，以 `turn_step_deg`（示例为 4°）转向。每次转向结束后，等待姿态稳定并用新图像决定是否继续前进。进入保持区间后站定。使用头部先跟踪的场地配置可设 `head_tracking: true`。
 
+同一 `arm` 会话内，目标离开保持区间上限后，节点会根据新画面重新跟进。开启 `continuous_forward` 时，若同一轨迹仍可见且前方走廊可见、无障碍，但目标深度短暂失效，节点暂停发步。距上次有效深度小于 `target_depth_grace_s`（默认 0.25 秒）且同一轨迹的新深度恢复时，节点重新判定是否跟进。深度恢复超时或检测轨迹改变时，节点停车并退出会话。将该参数设为 0 可使深度失效立即退出会话。
+
 `forward_yaw_max_deg` 控制连续前进中每步的弧线纠偏上限，示例配置为 `0.0`。启用时，超过 2° 的小幅目标偏角会让后续步态同时包含前进量和有限转角，BodyHub 根据两者规划左右脚落点。当相邻步之间的偏角向同一侧持续扩大时，提前加大下一步的有限转角。发步之前用最新感知核对偏角和深度走廊。建议用 `1.0` 度上限先验证弧线步态，再决定现场配置。
 
 设置 `approach_step_m` 可在目标接近保持区间时缩短前进步长。例如前进步长设为 2 厘米、接近步长设为 1 厘米时，距保持区间上限 12 厘米以内切换至短步。此时目标短暂远离仍采用短步，直到超过 18 厘米再恢复正常步长。停车时仍按正常步长为已接收的步态保留余量。
@@ -161,7 +178,9 @@ roslaunch roban_person_follower dashboard.launch
 ssh -N -L 8090:127.0.0.1:8090 lemon@ROBAN_IP
 ```
 
-网页展示带标注的相机流、目标距离和轨迹、感知延迟、决策和步态状态。停车下限与前进上限之间为保持区间。可点击「约 1 米」填入 `0.95–1.08 m`，再应用到本次运行。应用新距离会结束当前运动会话，之后须按现有现场流程重新启用。重启时从跟随节点的启动参数重新加载距离。网页的「开始识别」用于感知和决策，步态授权仍由受监督的 ROS 接口处理。
+网页展示带标注的相机流、目标距离和轨迹、感知延迟、决策和步态状态。停车下限与前进上限之间为保持区间。可点击「约 1 米」填入 `0.95–1.08 m`，再应用到本次运行。应用新距离会结束当前运动会话，之后须重新启用。重启时从跟随节点的启动参数重新加载距离。
+
+以 `field_test` 或 `live` 启用真机步态后，在网页「开始识别」并锁定目标。「跟随一次」要求当前目标距离有效，最多执行一个步态。目标深度无效时可以「开启持续跟随」，机器人保持等待，直到同一轨迹恢复有效距离并通过启动检查。目标丢失、更换、会话超时或点击「停止」会取消等待。
 
 ## 本地验证
 

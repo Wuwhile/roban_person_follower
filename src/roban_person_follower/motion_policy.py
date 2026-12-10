@@ -31,6 +31,7 @@ class MotionSettings:
     forward_yaw_max_deg: float = 0.0
     turn_step_deg: float = 4.0
     perception_timeout_s: float = 0.5
+    target_depth_grace_s: float = 0.25
     request_timeout_s: float = 1.5
     request_max_age_s: float = 0.30
     step_timeout_s: float = 4.5
@@ -68,6 +69,7 @@ class MotionSettings:
                 and self.neutral_tolerance_deg < self.yaw_tolerance_deg <= 15
                 and 0.2 <= self.head_settle_s < self.turn_delay_s
                 and 0 < self.perception_timeout_s <= 0.5
+                and 0 <= self.target_depth_grace_s <= 0.25
                 and 0 < self.request_max_age_s < self.request_timeout_s <= 2
                 and 0 < self.step_timeout_s <= 6 and 5 <= self.trial_timeout_s <= 120):
             raise ValueError("Invalid motion limits or timeouts")
@@ -154,6 +156,7 @@ class Perception:
     distance_m: Optional[float]
     bearing_deg: Optional[float]
     corridor: Corridor
+    track_id: Optional[int] = None
 
 
 @dataclass(frozen=True)

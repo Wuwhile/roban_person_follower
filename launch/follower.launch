@@ -41,13 +41,14 @@
       <param name="model_path" type="str" value="$(arg model_path)"/>
       <param name="log_dir" type="str" value="$(arg log_dir)"/>
     </node>
-    <node if="$(eval arg('mode') == 'live')" pkg="roban_person_follower"
+    <node if="$(eval arg('mode') in ['live', 'field_test'])" pkg="roban_person_follower"
           type="supervised_motion_node.py" name="motion" output="screen">
       <remap from="obstacle_depth_image" to="$(arg depth_image)"/>
       <remap from="obstacle_depth_info" to="$(arg depth_info)"/>
       <remap from="obstacle_color_info" to="$(arg color_info)"/>
       <rosparam command="load" file="$(find roban_person_follower)/config/follower.yaml"/>
       <rosparam command="load" file="$(arg motion_profile)"/>
+      <param name="mode" type="str" value="$(arg mode)"/>
       <param name="enable_motion" type="bool" value="$(arg enable_motion)"/>
       <param name="state_dir" type="str" value="$(arg motion_state_dir)"/>
       <param name="log_dir" type="str" value="$(arg log_dir)"/>

@@ -39,6 +39,23 @@ class DistanceTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             DepthCorrection(1.0, -.8, .70, 1.55)
 
+    def test_near_calibration_interpolates_and_joins_existing_curve(self):
+        existing = DepthCorrection(1.0, -.168, .70, 1.55)
+        points = [[.493, .586], [.5025, .60], [.569, .70], [.70, existing.correct(.70)]]
+        extended = DepthCorrection(1.0, -.168, .493, 1.55, near_points_m=points)
+        self.assertIsNone(extended.correct(.492))
+        self.assertAlmostEqual(extended.correct(.493), .586)
+        self.assertAlmostEqual(extended.correct(.5025), .60)
+        self.assertAlmostEqual(extended.correct(.53575), .65)
+        self.assertAlmostEqual(extended.correct(.569), .70)
+        for value in (.70, .85, 1.20, 1.55):
+            self.assertEqual(extended.correct(value), existing.correct(value))
+
+    def test_near_calibration_rejects_discontinuous_or_reversed_points(self):
+        for points in ([[.493, .60], [.70, .75]], [[.493, .60], [.48, .65], [.70, .80]]):
+            with self.assertRaises(ValueError):
+                DepthCorrection(1.0, -.168, .493, 1.55, near_points_m=points)
+
 
 class DecisionTest(unittest.TestCase):
     def setUp(self):

@@ -11,6 +11,8 @@ class TestDashboard(unittest.TestCase):
     def setUp(self):
         self.band = (1.3, 1.7)
         self.commands = []
+        self.motion_commands = []
+        self.motion_arm_error = ""
         self.server = DashboardServer(0, Path(__file__).resolve().parents[1] / "web", self)
         self.thread = Thread(target=self.server.serve_forever, kwargs={"poll_interval": .02})
         self.thread.start()
@@ -32,6 +34,12 @@ class TestDashboard(unittest.TestCase):
         self.commands.append(command)
         return True, ""
 
+    def arm_motion(self, command):
+        if self.motion_arm_error:
+            return False, self.motion_arm_error
+        self.motion_commands.append(command)
+        return True, ""
+
     def next_image(self, last):
         return (1, b"fixture-jpeg") if last == 0 else None
 
@@ -48,7 +56,10 @@ class TestDashboard(unittest.TestCase):
             client.close()
 
     def test_page_and_annotated_video_route(self):
-        self.assertIn("实时视觉".encode(), self.request("GET", "/")[2])
+        page = self.request("GET", "/")[2].decode()
+        self.assertIn("实时视觉", page)
+        self.assertIn('data-motion="arm_once"', page)
+        self.assertIn('data-motion="arm"', page)
         status, mime, content = self.request("GET", "/video.mjpg")
         self.assertEqual(status, 200)
         self.assertIn("multipart/x-mixed-replace", mime)
@@ -72,3 +83,21 @@ class TestDashboard(unittest.TestCase):
         self.assertEqual(self.request("POST", "/api/tracking", {"command": "arm"})[0], 400)
         self.assertEqual(self.request("POST", "/api/tracking", {"command": "stop"})[0], 200)
         self.assertEqual(self.commands, ["stop"])
+
+    def test_motion_route_dispatches_only_the_two_follow_commands(self):
+        for command in ("arm_once", "arm"):
+            status, _, content = self.request("POST", "/api/motion", {"command": command})
+            self.assertEqual((status, json.loads(content)), (200, {"ok": True, "error": ""}))
+        for command in ("start", "stop", "reset_estop", ["arm"]):
+            self.assertEqual(self.request("POST", "/api/motion", {"command": command})[0], 400)
+        self.assertEqual(self.request("POST", "/api/motion", {"command": "arm"},
+                                      {"Origin": "http://external.example"})[0], 403)
+        self.assertEqual(self.motion_commands, ["arm_once", "arm"])
+        self.assertEqual(self.commands, [])
+
+    def test_motion_rejection_reports_why_the_command_was_blocked(self):
+        self.motion_arm_error = "target_depth_required"
+        status, _, content = self.request("POST", "/api/motion", {"command": "arm"})
+        self.assertEqual((status, json.loads(content)),
+                         (503, {"ok": False, "error": "target_depth_required"}))
+        self.assertEqual(self.motion_commands, [])

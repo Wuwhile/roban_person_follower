@@ -57,8 +57,8 @@ class FollowerNode:
             for field in fields(defaults)
         })
         self.mode = rospy.get_param("~mode", "observe")
-        if self.mode not in ("observe", "live"):
-            raise ValueError("mode must be observe or live")
+        if self.mode not in ("observe", "live", "field_test"):
+            raise ValueError("mode must be observe, live or field_test")
         model = Path(rospy.get_param("~model_path", "") or default_model_path()).expanduser()
         log_dir = Path(rospy.get_param("~log_dir", "") or ros_data_dir() / "logs").expanduser()
 
@@ -100,7 +100,7 @@ class FollowerNode:
                 self.sync.registerCallback(self.receive_pair)
                 self.command_sub = rospy.Subscriber("command", String, self.receive_command, queue_size=10)
                 self.distance_service = rospy.Service("set_distance_band", SetDistanceBand, self.set_distance_band)
-                if self.mode == "live":
+                if self.mode != "observe":
                     self.motion_sub = rospy.Subscriber("motion_status", String, self.receive_motion, queue_size=2)
         except Exception:
             self.log.close()
@@ -253,7 +253,7 @@ class FollowerNode:
         cv2.rectangle(image, (0, 0), (width, 27), (24, 24, 24), cv2.FILLED)
         cv2.putText(image, label, (8, 19), cv2.FONT_HERSHEY_SIMPLEX,
                     0.5, (235, 235, 235), 1, cv2.LINE_AA)
-        if self.mode == "live":
+        if self.mode != "observe":
             motion = self.motion
             text = motion[1] if motion and monotonic()-motion[0] < 1 else "motion status unavailable"
             cv2.rectangle(image, (0, height-26), (width, height), (24, 24, 24), cv2.FILLED)

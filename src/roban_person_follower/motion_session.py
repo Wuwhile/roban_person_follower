@@ -3,7 +3,7 @@ from math import copysign
 from time import monotonic
 
 from .bodyhub import OWNER
-from .motion_policy import Corridor, FollowMotion
+from .motion_policy import Corridor, FollowMotion, Intent
 
 
 FORWARD_BUFFER_STEPS = 2
@@ -23,9 +23,13 @@ class MotionSession:
         self.clock = clock
         self.command_lock = command_lock
         self.active = False
+        self.waiting_for_depth = False
         self.fault = False
         self.head = 0.0
         self.walking = False
+        self.track_id = None
+        self.last_depth_at = None
+        self.depth_paused = False
         self.steps = 0
         self.step_since = None
         self.step_is_turn = False
@@ -43,19 +47,40 @@ class MotionSession:
     def report(self, phase, action="none", reason=""):
         self.notify(phase, action, reason, self.steps)
 
+    @property
+    def engaged(self):
+        return self.active or self.waiting_for_depth
+
     def arm(self, once):
-        if self.active or self.fault:
+        if self.engaged or self.fault:
             return
         now = self.clock()
         sample, revoked = self.inputs()
-        needs_pitch = bool(self.cfg.walk_head_pitch_deg)
         intent = self.initial_intent(now, sample)
-        if revoked or intent.action == "stop" or (
-                not needs_pitch and (not sample.corridor.visible or sample.corridor.blocked)):
-            self.report("standby", reason=intent.reason or "initial_corridor_not_clear")
+        if revoked:
+            self.report("standby", reason=revoked)
             return
-        self.policy = FollowMotion(self.cfg, self.near_m, self.far_m)
+        wait_for_depth = not once and self.target_missing_depth(sample, intent)
+        if intent.action == "stop" and not wait_for_depth:
+            self.report("standby", reason=intent.reason)
+            return
+        if not self.corridor_allows_start(sample):
+            self.report("standby", reason="initial_corridor_not_clear")
+            return
+        self.track_id = sample.track_id
         self.steps = 0
+        self.until = now + self.cfg.trial_timeout_s
+        if wait_for_depth:
+            self.waiting_for_depth = True
+            self.report("waiting_for_depth", "hold", "waiting_for_target_depth")
+            return
+        self.begin(sample, once)
+
+    def begin(self, sample, once):
+        self.waiting_for_depth = False
+        self.policy = FollowMotion(self.cfg, self.near_m, self.far_m)
+        self.last_depth_at = sample.received
+        self.depth_paused = False
         self.report("arming")
         try:
             self.device.claim(self.permit)
@@ -64,19 +89,26 @@ class MotionSession:
             return
         self.active = True
         self.once = once
-        self.until = now + self.cfg.trial_timeout_s
         self.clear_gait()
         self.head = 0.0
         self.walking = False
         self.pose_since = self.last_audit = self.clock()
         self.pitch_checked_at = 0
-        if needs_pitch:
+        if self.cfg.walk_head_pitch_deg:
             try:
                 self.prepare_pitch()
             except Exception as error:
                 self.stop(f"head_pitch: {error}")
         else:
             self.report("armed")
+
+    def corridor_allows_start(self, sample):
+        return bool(self.cfg.walk_head_pitch_deg) or (sample.corridor.visible and not sample.corridor.blocked)
+
+    @staticmethod
+    def target_missing_depth(sample, intent):
+        return (intent.reason == "target_or_depth_lost" and sample.track_id is not None
+                and sample.bearing_deg is not None)
 
     def initial_intent(self, now, sample):
         # Only the head can be commanded until the camera reaches its calibrated pose.
@@ -95,13 +127,16 @@ class MotionSession:
 
     def permit(self):
         sample, revoked = self.inputs()
-        return not revoked and sample is not None and sample.enabled and (
-            0 <= self.clock()-sample.received <= self.cfg.perception_timeout_s
-        )
+        now = self.clock()
+        return (not revoked and sample is not None and sample.track_id == self.track_id
+                and sample.enabled and sample.bearing_deg is not None and sample.distance_m is not None
+                and sample.distance_m >= self.near_m - 1e-6
+                and 0 <= now-sample.received <= self.cfg.perception_timeout_s and now < self.until)
 
     def permit_neutral(self):
         sample, revoked = self.inputs()
-        if revoked or sample is None or not sample.corridor.visible or sample.corridor.blocked:
+        if (revoked or sample is None or sample.track_id != self.track_id
+                or not sample.corridor.visible or sample.corridor.blocked):
             return False
         if not self.frame_after_settle(sample):
             return False
@@ -111,6 +146,11 @@ class MotionSession:
         return sample.received >= max(self.pose_since + self.cfg.head_settle_s, self.pitch_checked_at)
 
     def stop(self, reason):
+        phase = "estop" if reason == "estop" else "standby"
+        if self.waiting_for_depth:
+            self.waiting_for_depth = False
+            self.report(phase, reason=reason)
+            return
         self.active = False
         self.preparing_pitch = False
         self.waiting_for_pitch_frame = False
@@ -124,7 +164,7 @@ class MotionSession:
         self.fault = False
         self.walking = False
         self.clear_gait()
-        self.report("estop" if reason == "estop" else "standby", reason=reason)
+        self.report(phase, reason=reason)
 
     def clear_gait(self):
         self.step_since = self.wait_since = self.forward_since = None
@@ -134,12 +174,38 @@ class MotionSession:
         self.forward_draining = False
 
     def tick(self):
-        if not self.active:
+        if not self.engaged:
             return
         try:
             self.update()
         except Exception as error:
             self.stop(f"bodyhub_error: {error}")
+
+    def motion_intent(self, now, sample):
+        intent = self.policy.decide(now, sample, self.head)
+        # Repeated frames with missing depth cannot move the recovery deadline.
+        grace_open = (self.last_depth_at is not None
+                      and now - self.last_depth_at < self.cfg.target_depth_grace_s)
+        if intent.action != "stop":
+            if self.depth_paused and not grace_open:
+                return Intent("stop", reason="target_depth_timeout")
+            self.last_depth_at = sample.received
+            self.depth_paused = False
+        elif (intent.reason == "target_or_depth_lost"
+              and self.cfg.continuous_forward and not self.once
+              and self.track_id is not None and sample.track_id == self.track_id
+              and sample.bearing_deg is not None
+              and abs(self.head) <= self.cfg.neutral_tolerance_deg):
+            if sample.corridor.blocked:
+                return Intent("stop", reason="obstacle")
+            if not sample.corridor.visible:
+                return Intent("stop", reason="forward_coverage_lost")
+            if self.cfg.target_depth_grace_s:
+                if not grace_open:
+                    return Intent("stop", reason="target_depth_timeout")
+                self.depth_paused = True
+                return Intent("hold", reason="waiting_for_target_depth")
+        return intent
 
     def update(self):
         now = self.clock()
@@ -149,6 +215,23 @@ class MotionSession:
             return
         if now >= self.until:
             self.stop("trial_timeout")
+            return
+        if sample is not None and sample.track_id is not None and sample.track_id != self.track_id:
+            self.stop("target_changed")
+            return
+
+        if self.waiting_for_depth:
+            intent = self.initial_intent(now, sample)
+            if (intent.action == "stop" and intent.reason != "too_close"
+                    and not self.target_missing_depth(sample, intent)):
+                self.stop(intent.reason)
+            elif not self.corridor_allows_start(sample):
+                self.stop("initial_corridor_not_clear")
+            elif intent.action != "stop":
+                self.begin(sample, once=False)
+            else:
+                reason = "too_close" if intent.reason == "too_close" else "waiting_for_target_depth"
+                self.report("waiting_for_depth", "hold", reason)
             return
 
         if self.preparing_pitch:
@@ -175,7 +258,7 @@ class MotionSession:
                     self.stop(reason)
                 return
 
-        intent = self.policy.decide(now, sample, self.head)
+        intent = self.motion_intent(now, sample)
         if intent.action == "stop":
             self.stop(intent.reason)
             return
@@ -184,6 +267,9 @@ class MotionSession:
             if self.device.owner() != OWNER:
                 raise RuntimeError("BodyHub owner changed")
             self.last_audit = now
+
+        if self.depth_paused:
+            self.report("armed", "hold", intent.reason)
 
         if self.step_since is not None:
             if not sample.corridor.visible:
@@ -196,7 +282,8 @@ class MotionSession:
                 if self.step_is_turn:
                     self.pose_since = self.clock()
                 self.clear_gait()
-                self.report("armed", "step_complete")
+                if not self.depth_paused:
+                    self.report("armed", "step_complete")
                 if self.once:
                     self.stop("single_step_complete")
                 return
@@ -204,7 +291,7 @@ class MotionSession:
                 self.stop("walking_feedback_timeout")
             return
 
-        if not self.frame_after_settle(sample):
+        if self.depth_paused or not self.frame_after_settle(sample):
             return
         if intent.action in ("head", "hold"):
             self.wait_since = None
@@ -247,10 +334,13 @@ class MotionSession:
     def update_forward_stream(self, now, sample, intent):
         if self.device.gait_finished(self.forward_since, after=self.step_since):
             self.clear_gait()
-            self.report("armed", "step_complete")
+            if not self.depth_paused:
+                self.report("armed", "step_complete")
             return
         if now - self.step_since > self.cfg.step_timeout_s:
             self.stop("walking_feedback_timeout")
+            return
+        if self.depth_paused:
             return
         if not self.has_forward_room(sample, intent):
             self.forward_draining = True
@@ -288,7 +378,8 @@ class MotionSession:
 
         def authorize():
             latest, revoked_now = self.inputs()
-            if revoked_now or latest is None or not self.frame_after_settle(latest):
+            if (revoked_now or latest is None or latest.track_id != self.track_id
+                    or not self.frame_after_settle(latest)):
                 return False
             if not latest.corridor.visible or latest.corridor.blocked:
                 return False

@@ -146,7 +146,7 @@ class SessionTest(unittest.TestCase):
         self.now = 10.0
         self.revoked = ""
         self.cfg = MotionSettings()
-        self.sample = Perception(self.now, True, 2.0, 0.0, Corridor(True, False))
+        self.sample = Perception(self.now, True, 2.0, 0.0, Corridor(True, False), track_id=7)
         self.device = MockDevice(lambda: self.now)
         self.history = []
         self.session = MotionSession(self.device, self.cfg, 1.3, 1.7,
@@ -174,6 +174,48 @@ class SessionTest(unittest.TestCase):
         self.device.done = True
         self.tick(.2)
         self.assertEqual(self.history[-1], ("standby","none","single_step_complete",1))
+
+    def test_arm_waits_without_claiming_until_same_target_has_safe_depth(self):
+        self.sample = replace(self.sample, distance_m=None)
+        self.session.arm(once=False)
+        self.assertEqual(self.history[-1], ("waiting_for_depth", "hold", "waiting_for_target_depth", 0))
+        self.tick(.10)
+        self.tick(.10, distance_m=1.0)
+        self.assertEqual(self.history[-1], ("waiting_for_depth", "hold", "too_close", 0))
+        self.assertEqual(self.device.trace, [])
+        self.tick(.10, distance_m=2.0)
+        self.assertEqual(self.device.trace, ["claim"])
+        self.tick(.5)
+        self.tick(.5)
+        self.assertEqual(self.gears(), [("gait", .02, 0)])
+
+    def test_arm_once_still_requires_depth_to_start(self):
+        self.sample = replace(self.sample, distance_m=None)
+        self.session.arm(once=True)
+        self.assertEqual(self.history[-1], ("standby", "none", "target_or_depth_lost", 0))
+        self.assertEqual(self.device.trace, [])
+
+    def test_waiting_depth_does_not_transfer_motion_permission_to_new_target(self):
+        self.sample = replace(self.sample, distance_m=None)
+        self.session.arm(once=False)
+        self.tick(.10, track_id=8, distance_m=2.0)
+        self.assertEqual(self.history[-1], ("standby", "none", "target_changed", 0))
+        self.assertEqual(self.device.trace, [])
+
+    def test_waiting_depth_cancels_on_stop_or_existing_session_deadline(self):
+        self.sample = replace(self.sample, distance_m=None)
+        self.session.arm(once=False)
+        self.revoked = "operator_stop"
+        self.tick(.10, distance_m=2.0)
+        self.assertEqual(self.history[-1], ("standby", "none", "operator_stop", 0))
+        self.assertEqual(self.device.trace, [])
+
+        self.revoked = ""
+        self.tick(.10, distance_m=None)
+        self.session.arm(once=False)
+        self.tick(self.cfg.trial_timeout_s + .10, distance_m=2.0)
+        self.assertEqual(self.history[-1], ("standby", "none", "trial_timeout", 0))
+        self.assertEqual(self.device.trace, [])
 
     def test_depth_during_pose_settle_cannot_authorize_walking_or_step(self):
         self.session.arm(once=True)
@@ -300,6 +342,82 @@ class SessionTest(unittest.TestCase):
         self.tick(.5, distance_m=1.68)
         self.tick(.1)
         self.assertIn("stand", self.device.trace)
+
+    def test_continuous_follow_resumes_after_standing_in_distance_band(self):
+        self.entered_walking()
+        self.tick(.5)
+        self.device.done = True
+        self.tick(.1, distance_m=1.68)
+        self.tick(.1)
+        self.assertIn("stand", self.device.trace)
+        self.assertTrue(self.session.active)
+
+        self.device.done = False
+        self.tick(.5, distance_m=2.0)
+        self.assertEqual(self.device.trace.count("walking_ready"), 2)
+        self.tick(.5)
+        self.assertEqual(self.gears(), [("gait", .02, 0)] * 2)
+
+    def test_continuous_follow_pauses_and_resumes_same_track_on_fresh_depth(self):
+        self.entered_walking()
+        self.tick(.5)
+        self.tick(.07, distance_m=None)
+        self.tick(.04)
+        self.assertEqual(self.history[-1], ("armed", "hold", "waiting_for_target_depth", 1))
+        self.assertEqual(len(self.gears()), 1)
+        self.assertFalse(self.session.forward_draining)
+
+        self.tick(.04, distance_m=2.0)
+        self.assertEqual(self.gears(), [("gait", .02, 0)] * 2)
+        self.assertNotIn("stop", self.device.trace)
+
+    def test_fresh_missing_depth_frames_cannot_extend_recovery_deadline(self):
+        self.entered_walking()
+        self.tick(.5)
+        self.tick(.07, distance_m=None)
+        self.tick(.08)
+        self.tick(.11)
+        self.assertEqual(self.history[-1], ("standby", "none", "target_depth_timeout", 1))
+        self.assertEqual(len(self.gears()), 1)
+
+    def test_depth_recovers_after_deadline_without_authorizing_motion(self):
+        self.entered_walking()
+        self.tick(.5)
+        self.tick(.07, distance_m=None)
+        self.tick(.20, distance_m=2.0)
+        self.assertEqual(self.history[-1], ("standby", "none", "target_depth_timeout", 1))
+        self.assertEqual(len(self.gears()), 1)
+
+    def test_obstacle_stops_even_within_depth_recovery_window(self):
+        self.entered_walking()
+        self.tick(.5)
+        self.tick(.07, distance_m=None)
+        self.tick(.04, corridor=Corridor(True, True))
+        self.assertEqual(self.history[-1], ("standby", "none", "obstacle", 1))
+        self.assertEqual(len(self.gears()), 1)
+
+    def test_target_disappearance_stops_even_within_depth_recovery_window(self):
+        self.entered_walking()
+        self.tick(.5)
+        self.tick(.07, distance_m=None)
+        self.tick(.04, track_id=None, bearing_deg=None)
+        self.assertEqual(self.history[-1], ("standby", "none", "target_or_depth_lost", 1))
+        self.assertEqual(len(self.gears()), 1)
+
+    def test_track_changed_during_gait_authorization_stops_session(self):
+        self.entered_walking()
+        self.tick(.5)
+        self.device.before_gait = lambda: setattr(self, "sample", replace(self.sample, track_id=8))
+        self.tick(.05)
+        self.assertEqual(len(self.gears()), 1)
+        self.tick(.05)
+        self.assertEqual(self.history[-1], ("standby", "none", "target_changed", 1))
+
+    def test_single_step_keeps_immediate_stop_on_missing_depth(self):
+        self.entered_walking(once=True)
+        self.tick(.5)
+        self.tick(.07, distance_m=None)
+        self.assertEqual(self.history[-1], ("standby", "none", "target_or_depth_lost", 1))
 
     def test_continuous_forward_limits_startup_without_walking_feedback(self):
         self.device.started = False

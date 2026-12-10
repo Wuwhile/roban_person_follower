@@ -1,5 +1,5 @@
 from dataclasses import dataclass
-from math import ceil, floor, isfinite
+from math import ceil, floor, isclose, isfinite
 from typing import Optional, Sequence, Tuple
 
 import numpy as np
@@ -61,19 +61,43 @@ class DepthCorrection:
     inverse_offset_per_m: float
     raw_min_m: float
     raw_max_m: float
+    near_points_m: Sequence[Tuple[float, float]] = ()
 
     def __post_init__(self):
-        if not all(type(value) in (int, float) and isfinite(value) for value in vars(self).values()):
+        inverse_parameters = (self.inverse_scale, self.inverse_offset_per_m, self.raw_min_m, self.raw_max_m)
+        if not all(type(value) in (int, float) and isfinite(value) for value in inverse_parameters):
             raise ValueError("Depth correction parameters must be finite numbers")
         if not 0 < self.raw_min_m < self.raw_max_m or self.inverse_scale <= 0:
             raise ValueError("Invalid depth correction range or scale")
         if self.inverse_scale / self.raw_max_m + self.inverse_offset_per_m <= 0:
             raise ValueError("Depth correction must remain positive throughout its range")
 
+        if not isinstance(self.near_points_m, (tuple, list)) or any(
+                not isinstance(point, (tuple, list)) or len(point) != 2
+                or not all(type(value) in (int, float) and isfinite(value) for value in point)
+                for point in self.near_points_m):
+            raise ValueError("Near calibration expects pairs of raw and measured distances")
+        if self.near_points_m:
+            points = tuple(tuple(point) for point in self.near_points_m)
+            if (len(points) < 2 or points[0][0] != self.raw_min_m or points[-1][0] >= self.raw_max_m
+                    or not all(0 < left[0] < right[0] and 0 < left[1] < right[1]
+                               for left, right in zip(points, points[1:]))):
+                raise ValueError("Near calibration distances must increase from raw_min_m")
+            transition_raw, transition_distance = points[-1]
+            if not isclose(transition_distance, self.inverse_distance(transition_raw), rel_tol=0, abs_tol=1e-6):
+                raise ValueError("Near calibration must join the inverse depth curve")
+            object.__setattr__(self, "near_points_m", points)
+
+    def inverse_distance(self, raw_m):
+        return 1.0 / (self.inverse_scale / raw_m + self.inverse_offset_per_m)
+
     def correct(self, raw_m: Optional[float]) -> Optional[float]:
         if not usable_distance(raw_m) or not self.raw_min_m <= raw_m <= self.raw_max_m:
             return None
-        distance = 1.0 / (self.inverse_scale / raw_m + self.inverse_offset_per_m)
+        if self.near_points_m and raw_m < self.near_points_m[-1][0]:
+            raw_points, distances = zip(*self.near_points_m)
+            return float(np.interp(raw_m, raw_points, distances))
+        distance = self.inverse_distance(raw_m)
         return distance if usable_distance(distance) else None
 
 

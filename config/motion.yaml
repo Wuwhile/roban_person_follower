@@ -15,6 +15,7 @@ forward_step_m: 0.02
 approach_step_m: 0.0
 forward_yaw_max_deg: 0.0
 continuous_forward: true
+target_depth_grace_s: 0.25
 turn_step_deg: 4.0
 corridor_half_width_m: 0.23
 coverage_near_m: 0.65

@@ -28,6 +28,7 @@ class RosDashboard:
         self.last_encode_at = 0.0
         self.motion_at = 0.0
         self.command = rospy.Publisher("command", String, queue_size=2)
+        self.motion_command = rospy.Publisher("motion_command", String, queue_size=2)
         self.status_sub = rospy.Subscriber("status", Status, self.receive_status, queue_size=2)
         self.subscribers = (
             rospy.Subscriber("target", Target, self.receive_target, queue_size=2),
@@ -78,13 +79,42 @@ class RosDashboard:
             now = monotonic()
             online = self.status is not None and self.status_sub.get_num_connections() > 0
             live_video = bool(self.jpeg) and now - self.last_image_at <= 2.0
+            motion = self.motion if now - self.motion_at <= 2.0 else None
+            arm_error = self.motion_arm_error(online, motion)
+            arm_once_error = arm_error or ("target_depth_required" if self.target["distance_m"] is None else "")
             return {
                 "online": online,
                 "video": live_video,
                 "status": self.status if online else None,
                 "target": self.target if online else None,
-                "motion": self.motion if now - self.motion_at <= 2.0 else None,
+                "motion": motion,
+                "motion_arm_error": arm_error,
+                "motion_arm_once_error": arm_once_error,
             }
+
+    def motion_arm_error(self, online, motion):
+        if not online or motion is None or self.motion_command.get_num_connections() == 0:
+            return "motion_unavailable"
+        if motion["hardware_enabled"] is not True:
+            return motion["reason"] if motion["reason"] == "calibration_required" else "hardware_disabled"
+        if motion["phase"] != "standby":
+            return "motion_busy"
+        if not self.status["enabled"]:
+            return "tracking_required"
+        if self.target is None or self.target["track_id"] is None:
+            return "target_required"
+        distance = self.target["distance_m"]
+        if distance is not None and distance < self.status["near_m"] - 1e-6:
+            return "too_close"
+        return ""
+
+    def arm_motion(self, command):
+        status = self.snapshot()
+        reason = status["motion_arm_once_error" if command == "arm_once" else "motion_arm_error"]
+        if reason:
+            return False, reason
+        self.motion_command.publish(String(data=command))
+        return True, ""
 
     def next_image(self, last):
         with self.changed:
