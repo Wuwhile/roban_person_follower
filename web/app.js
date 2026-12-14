@@ -3,6 +3,13 @@ const form = byId("distance-form");
 const nearInput = byId("near");
 const farInput = byId("far");
 const camera = byId("camera");
+const strideForm = byId("stride-form");
+const forwardInput = byId("forward-step");
+const approachInput = byId("approach-step");
+const stridePresets = Array.from(strideForm.querySelectorAll("[data-forward]"));
+let editingStride = false;
+let savingStride = false;
+let strideReady = false;
 const commands = Array.from(document.querySelectorAll("[data-command]"));
 const motionCommands = Array.from(document.querySelectorAll("[data-motion]"));
 let online = false;
@@ -41,6 +48,7 @@ const labels = {
   walking_feedback_timeout: "步态结束反馈超时", walking_feedback_recovered: "已确认站定，等待新画面恢复跟随",
   gait_request_timeout: "等待步态请求超时", trial_timeout: "跟随会话超时", single_step_complete: "单步完成",
   turn_pending: "等待偏角稳定", distance_band: "进入跟随距离区间", standing: "站定",
+  invalid_stride: "步幅范围为 0.5–5.0 cm，接近步幅不能大于直行步幅。",
   invalid_distance_band: "请输入大于零的距离，上限须高于下限。",
   follower_unavailable: "跟随节点暂不可用。", request_failed: "请求失败，请检查连接。",
 };
@@ -72,7 +80,39 @@ camera.addEventListener("error", () => {
   updateVideo(false);
 });
 
+const switches = document.querySelectorAll(".settings-switch button");
+switches.forEach((button) => button.addEventListener("click", () => {
+  switches.forEach((item) => {
+    item.setAttribute("aria-pressed", String(item === button));
+    byId(item.getAttribute("aria-controls")).hidden = item !== button;
+  });
+}));
+
+function renderStride(motion) {
+  const available = online && motionStopAvailable && motion.hardware_enabled === true
+    && Number.isFinite(motion.forward_step_m) && Number.isFinite(motion.approach_step_m);
+  strideReady = available && motion.phase === "standby";
+  byId("stride-hint").textContent = !available ? "连接并启用步态节点后可调整。"
+    : !strideReady ? "请先停止跟随，待步态回到待机后再调整。"
+    : "范围 0.5–5.0 cm。接近目标时使用较小步幅。";
+  if (!available) {
+    byId("applied-stride").textContent = "—";
+    return;
+  }
+  const forward = (motion.forward_step_m * 100).toFixed(1);
+  const approach = (motion.approach_step_m * 100).toFixed(1);
+  byId("applied-stride").textContent = forward + " / " + approach + " cm";
+  if (!editingStride && !savingStride) {
+    forwardInput.value = forward;
+    approachInput.value = approach;
+  }
+}
+
 function setActions() {
+  const locked = !strideReady || savingStride || sendingMotion || sendingStop;
+  [forwardInput, approachInput, ...stridePresets, byId("save-stride")].forEach((control) => {
+    control.disabled = locked;
+  });
   byId("save").disabled = !online || saving;
   commands.forEach((button) => { button.disabled = !online; });
   motionCommands.forEach((button) => {
@@ -81,7 +121,7 @@ function setActions() {
       return;
     }
     const reason = button.dataset.motion === "arm_once" ? motionArmOnceError : motionArmError;
-    button.disabled = !online || sendingMotion || sendingStop || Boolean(reason);
+    button.disabled = !online || savingStride || sendingMotion || sendingStop || Boolean(reason);
   });
 }
 
@@ -93,6 +133,7 @@ function render(data) {
   motionArmError = data.motion_arm_error ?? "motion_unavailable";
   motionArmOnceError = data.motion_arm_once_error ?? motionArmError;
   motionStopAvailable = data.motion_stop_available === true;
+  renderStride(motion);
   byId("connection").classList.toggle("online", online);
   byId("connection-label").textContent = online ? "机器人已连接" : "等待机器人";
   byId("mode").textContent = status.mode ? label(status.mode) : "等待数据";
@@ -160,6 +201,44 @@ function feedback(id, message, error = false) {
   output.textContent = message;
   output.dataset.tone = error ? "error" : "ok";
 }
+
+function editStride() {
+  editingStride = true;
+  feedback("stride-feedback", "尚未应用");
+}
+
+strideForm.addEventListener("input", editStride);
+stridePresets.forEach((button) => button.addEventListener("click", () => {
+  forwardInput.value = button.dataset.forward;
+  approachInput.value = button.dataset.approach;
+  editStride();
+}));
+
+strideForm.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  if (byId("save-stride").disabled) return;
+  const forward = forwardInput.valueAsNumber;
+  const approach = approachInput.valueAsNumber;
+  if (!(approach >= 0.5 && approach <= forward && forward <= 5)) {
+    feedback("stride-feedback", label("invalid_stride"), true);
+    return;
+  }
+  savingStride = true;
+  setActions();
+  try {
+    await post("/api/stride", {
+      forward_step_m: Math.round(forward * 10) / 1000,
+      approach_step_m: Math.round(approach * 10) / 1000,
+    });
+    editingStride = false;
+    feedback("stride-feedback", "已应用到本次运行，重启后恢复配置值。");
+  } catch (error) {
+    feedback("stride-feedback", labels[error.message] || label("request_failed"), true);
+  } finally {
+    savingStride = false;
+    setActions();
+  }
+});
 
 form.addEventListener("input", () => { editing = true; });
 document.querySelectorAll("[data-near]").forEach((button) => button.addEventListener("click", () => {

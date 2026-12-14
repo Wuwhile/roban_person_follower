@@ -105,6 +105,20 @@ dt { color: var(--muted); font-size: 13px; }
 .metrics dd { margin-top: 5px; font-size: clamp(17px, 2.3vw, 25px); font-weight: 750; font-variant-numeric: tabular-nums; }
 
 form { padding: 0 20px 14px; }
+.settings-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin: 15px 18px;
+  padding: 4px;
+  border-radius: 10px;
+  background: #eff3f2;
+}
+.settings-switch button { background: transparent; border: 1px solid transparent; padding: 8px 2px; color: var(--muted); }
+.settings-switch [aria-pressed="true"] { background: white; border-color: #c5ded4; color: var(--accent); box-shadow: 0 1px 3px #162c2410; }
+.settings-switch span { display: block; font-size: 12px; margin-top: 3px; font-variant-numeric: tabular-nums; font-weight: 500; }
+#stride-hint { margin-top: 11px; font-size: 12px; line-height: 1.6; color: var(--muted); }
+#stride-form .preset button { flex: 1 0 auto; padding-inline: 7px; font-size: 12px; }
+.input:has(input:disabled) { opacity: .7; }
 .limits, .range { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 11px; }
 .limits label { font-size: 13px; color: var(--muted); }
 .input {

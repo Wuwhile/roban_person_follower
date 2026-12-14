@@ -9,7 +9,7 @@ from math import isfinite
 from pathlib import Path
 import socket
 import sys
-from threading import RLock
+from threading import Lock, RLock
 from time import monotonic
 
 import message_filters
@@ -26,6 +26,8 @@ from roban_person_follower.motion_policy import (
 )
 from roban_person_follower.motion_session import MotionSession
 from roban_person_follower.msg import Status, Target
+from roban_person_follower.srv import SetStride
+from roban_person_follower.stride import valid_stride
 
 
 class MotionNode:
@@ -44,6 +46,8 @@ class MotionNode:
         self.enable_motion = rospy.get_param("~enable_motion", False) is True
         self.calibrated = rospy.get_param("~field_calibrated", False) is True
         self.lock = RLock()
+        # Serialize stride changes with the worker, without blocking stop callbacks.
+        self.worker_lock = Lock()
         self.queue = deque()
         self.revoked = ""
         self.pending_band = None
@@ -91,6 +95,29 @@ class MotionNode:
         else:
             self.subscribe_to_obstacle_depth()
         self.notify("estop" if self.estop else "standby", "none", "startup", 0)
+
+        self.stride_service = rospy.Service("set_stride", SetStride, self.set_stride)
+
+    def set_stride(self, req):
+        forward, approach = req.forward_step_m, req.approach_step_m
+        if not valid_stride(forward, approach):
+            return False, "invalid_stride"
+        if not self.worker_lock.acquire(blocking=False):
+            return False, "motion_busy"
+        try:
+            with self.lock:
+                if not self.session:
+                    return False, "hardware_disabled"
+                if (self.estop or self.queue or self.pending_band is not None or self.session.engaged
+                        or self.session.fault or self.status.get("phase") != "standby"):
+                    return False, "motion_busy"
+                cfg = replace(self.cfg, forward_step_m=forward, approach_step_m=approach)
+                # begin() builds the next walking policy from session.cfg.
+                self.cfg = self.session.cfg = cfg
+            self.publish_status()
+            return True, ""
+        finally:
+            self.worker_lock.release()
 
     def subscribe_to_obstacle_depth(self):
         if self.depth_source == "raw":
@@ -236,7 +263,9 @@ class MotionNode:
             self.publish_status()
 
     def publish_status(self):
-        self.pub.publish(String(data=json.dumps(self.status)))
+        payload = dict(self.status, forward_step_m=self.cfg.forward_step_m,
+                       approach_step_m=self.cfg.approach_step_m or self.cfg.forward_step_m)
+        self.pub.publish(String(data=json.dumps(payload)))
         self.last_published = monotonic()
 
     def command(self, value):
@@ -281,20 +310,21 @@ class MotionNode:
     def run(self):
         try:
             while not rospy.is_shutdown():
-                self.apply_distance_band()
-                with self.lock:
-                    value = self.queue.popleft() if self.queue else None
-                if value:
-                    self.command(value)
-                if self.session:
-                    self.session.tick()
-                elif not self.estop:
-                    sample, revoked = self.inputs()
-                    if not revoked and (self.status.get("phase") == "shadow" or (sample and sample.enabled)):
-                        intent = self.preview.decide(monotonic(), sample, 0.0)
-                        self.notify("shadow", intent.action, intent.reason, 0)
-                if monotonic()-self.last_published > .25:
-                    self.publish_status()
+                with self.worker_lock:
+                    self.apply_distance_band()
+                    with self.lock:
+                        value = self.queue.popleft() if self.queue else None
+                    if value:
+                        self.command(value)
+                    if self.session:
+                        self.session.tick()
+                    elif not self.estop:
+                        sample, revoked = self.inputs()
+                        if not revoked and (self.status.get("phase") == "shadow" or (sample and sample.enabled)):
+                            intent = self.preview.decide(monotonic(), sample, 0.0)
+                            self.notify("shadow", intent.action, intent.reason, 0)
+                    if monotonic()-self.last_published > .25:
+                        self.publish_status()
                 rospy.rostime.wallsleep(.04)
         finally:
             try:

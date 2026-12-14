@@ -49,12 +49,16 @@
     </div>
 
     <aside class="controls">
-      <section class="panel" aria-labelledby="distance-heading">
-        <div class="panel-header">
-          <h2 id="distance-heading">跟随距离</h2>
-          <span class="tag applied" id="applied-band">—</span>
+      <section class="panel" aria-label="跟随设置">
+        <div class="settings-switch" role="group" aria-label="选择设置">
+          <button type="button" aria-controls="distance-form" aria-pressed="true">
+            跟随距离<span id="applied-band">—</span>
+          </button>
+          <button type="button" aria-controls="stride-form" aria-pressed="false">
+            行走步幅<span id="applied-stride">—</span>
+          </button>
         </div>
-        <form id="distance-form">
+        <form id="distance-form" aria-label="跟随距离">
           <div class="limits">
             <label>停车下限<span class="input"><input id="near" type="number" inputmode="decimal" min="0.01" step="0.01" required><span>m</span></span></label>
             <label>前进上限<span class="input"><input id="far" type="number" inputmode="decimal" min="0.02" step="0.01" required><span>m</span></span></label>
@@ -68,6 +72,19 @@
           </div>
           <button id="save" class="primary" type="submit" disabled>应用距离</button>
           <p id="settings-feedback" class="feedback" role="status"></p>
+        </form>
+        <form id="stride-form" aria-label="行走步幅" hidden>
+          <div class="limits">
+            <label>直行步幅<span class="input"><input id="forward-step" type="number" inputmode="decimal" min="0.5" max="5" step="0.1" aria-describedby="stride-hint" required disabled><span>cm</span></span></label>
+            <label>接近步幅<span class="input"><input id="approach-step" type="number" inputmode="decimal" min="0.5" max="5" step="0.1" aria-describedby="stride-hint" required disabled><span>cm</span></span></label>
+          </div>
+          <p id="stride-hint">等待步态节点连接</p>
+          <div class="preset">
+            <button class="quiet" type="button" data-forward="2.0" data-approach="2.0" disabled>匀步 2 cm</button>
+            <button class="quiet" type="button" data-forward="2.5" data-approach="2.0" disabled>直行 2.5 · 接近 2 cm</button>
+          </div>
+          <button id="save-stride" class="primary" type="submit" disabled>应用步幅</button>
+          <p id="stride-feedback" class="feedback" role="status"></p>
         </form>
       </section>
 

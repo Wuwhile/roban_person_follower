@@ -16,6 +16,10 @@ MAX_PREDICTED_DISTANCE_M = 0.12
 READY_RESUME_REQUEST_S = 0.65
 
 
+class _WalkingDeferred(Exception):
+    """A fresh frame calls for holding before BodyHub has entered walking."""
+
+
 class MotionSession:
     """Serial motion worker; the ROS input thread can revoke permission at any time."""
 
@@ -168,7 +172,12 @@ class MotionSession:
         if now >= self.until:
             return False
         intent = self.policy.decide(now, sample, self.head)
-        return intent.action in ("forward", "turn") or (preparing and self.can_prepare_walking(sample, intent))
+        if intent.action in ("forward", "turn") or (preparing and self.can_prepare_walking(sample, intent)):
+            return True
+        # Only a normal hold can cancel this transition without ending the session.
+        if not self.once and intent.action == "hold" and intent.reason in ("distance_band", "turn_pending"):
+            raise _WalkingDeferred(intent.reason)
+        return False
 
     def frame_after_settle(self, sample):
         return sample.received >= max(self.pose_since + self.cfg.head_settle_s, self.pitch_checked_at)
@@ -234,7 +243,11 @@ class MotionSession:
         def permit():
             return self.permit_neutral(preparing)
 
-        self.pose_since = self.device.start_walking(self.cfg.neutral_tolerance_deg, permit)
+        try:
+            self.pose_since = self.device.start_walking(self.cfg.neutral_tolerance_deg, permit)
+        except _WalkingDeferred as hold:
+            self.report("armed", "hold", str(hold))
+            return
         self.walking = True
         self.wait_since = self.ready_hold_until = None
         self.range_samples.clear()
@@ -268,13 +281,15 @@ class MotionSession:
                 raise RuntimeError("BodyHub owner changed")
             self.last_audit = now
 
-    def wait_for_lost_target(self, now, sample):
+    def handle_target_gap(self, now, sample, missing):
         if self.active:
             self.audit_motion_authority(now)
             if self.walking and (not sample.corridor.visible or sample.corridor.blocked):
                 self.stop("obstacle" if sample.corridor.blocked else "forward_coverage_lost")
                 return
             if self.target_missing_since is None:
+                # A gap breaks the evidence for a turn or a change of stride.
+                self.policy = FollowMotion(self.cfg, self.near_m, self.far_m)
                 self.target_missing_since = self.last_depth_at if self.last_depth_at is not None else now
                 self.depth_paused = False
                 self.wait_since = self.forward_bearing = None
@@ -282,10 +297,12 @@ class MotionSession:
                 if self.preparing_pitch or self.waiting_for_pitch_frame:
                     self.preparing_pitch = self.waiting_for_pitch_frame = False
                     self.restore_pitch_after_loss = bool(self.cfg.walk_head_pitch_deg)
+            # The first tick past the deadline can already contain the original target.
             if self.walking and now-self.target_missing_since >= self.cfg.target_depth_grace_s:
                 self.stand("target_lost", restore_pitch=False)
                 self.restore_pitch_after_loss = bool(self.cfg.walk_head_pitch_deg)
-        self.report("waiting_for_target", "hold", "target_lost")
+        if missing:
+            self.report("waiting_for_target", "hold", "target_lost")
 
     def motion_intent(self, now, sample):
         intent = self.policy.decide(now, sample, self.head)
@@ -331,10 +348,12 @@ class MotionSession:
 
         continuous = self.waiting_for_depth or not self.once
         if (continuous and self.track_id is not None and sample is not None and sample.enabled
-                and 0 <= now-sample.received <= self.cfg.perception_timeout_s
-                and (sample.track_id is None or sample.bearing_deg is None)):
-            self.wait_for_lost_target(now, sample)
-            return
+                and 0 <= now-sample.received <= self.cfg.perception_timeout_s):
+            missing = sample.track_id is None or sample.bearing_deg is None
+            if missing or self.target_missing_since is not None:
+                self.handle_target_gap(now, sample, missing)
+                if missing or not self.engaged:
+                    return
         self.target_missing_since = None
 
         if self.waiting_for_depth:

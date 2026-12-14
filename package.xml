@@ -1,7 +1,7 @@
 <?xml version="1.0"?>
 <package format="2">
   <name>roban_person_follower</name>
-  <version>0.1.0</version>
+  <version>1.1.0</version>
   <description>RGB-D person tracking and supervised following for Roban.</description>
   <maintainer email="Wuwhile@users.noreply.github.com">Roban Person Follower contributors</maintainer>
   <license>UNLICENSED</license>

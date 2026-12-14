@@ -5,6 +5,8 @@ import json
 from math import isfinite
 import re
 
+from .stride import valid_stride
+
 
 ASSETS = {
     "/": ("index.html", "text/html; charset=utf-8"),
@@ -68,7 +70,7 @@ class DashboardRequest(BaseHTTPRequestHandler):
         if origin is not None and origin.lower() != "http://" + self.headers["Host"].lower():
             self.json(403, {"error": "cross_origin_request"})
             return
-        if self.path not in ("/api/distance", "/api/tracking", "/api/motion"):
+        if self.path not in ("/api/distance", "/api/stride", "/api/tracking", "/api/motion"):
             self.json(404, {"error": "not_found"})
             return
         if self.headers.get_content_type() != "application/json":
@@ -87,6 +89,11 @@ class DashboardRequest(BaseHTTPRequestHandler):
                         and isfinite(near) and isfinite(far) and 0 < near < far):
                     raise ValueError
                 success, reason = self.server.backend.set_distance(near, far)
+            elif self.path == "/api/stride":
+                forward, approach = data["forward_step_m"], data["approach_step_m"]
+                if not valid_stride(forward, approach):
+                    raise ValueError
+                success, reason = self.server.backend.set_stride(forward, approach)
             elif self.path == "/api/tracking":
                 command = data["command"]
                 if command not in ("start", "stop", "end"):
@@ -101,7 +108,8 @@ class DashboardRequest(BaseHTTPRequestHandler):
                 else:
                     success, reason = self.server.backend.arm_motion(command)
         except (KeyError, ValueError, OverflowError):
-            self.json(400, {"error": "invalid_distance_band" if self.path == "/api/distance" else "invalid_command"})
+            errors = {"/api/distance": "invalid_distance_band", "/api/stride": "invalid_stride"}
+            self.json(400, {"error": errors.get(self.path, "invalid_command")})
             return
         self.json(200 if success else 503, {"ok": success, "error": reason})
 

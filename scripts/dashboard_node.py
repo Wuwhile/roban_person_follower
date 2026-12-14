@@ -15,7 +15,7 @@ from std_msgs.msg import String
 from roban_person_follower.dashboard_http import DashboardServer
 from roban_person_follower.image import decode_image
 from roban_person_follower.msg import Status, Target
-from roban_person_follower.srv import SetDistanceBand
+from roban_person_follower.srv import SetDistanceBand, SetStride
 
 
 class RosDashboard:
@@ -53,6 +53,10 @@ class RosDashboard:
         try:
             raw = json.loads(msg.data)
             motion = {key: raw[key] for key in ("phase", "action", "reason", "steps", "hardware_enabled")}
+            for key in ("forward_step_m", "approach_step_m"):
+                value = raw.get(key)
+                if type(value) in (float, int) and 0 <= value <= .05:
+                    motion[key] = value
         except (TypeError, KeyError, ValueError):
             return
         with self.changed:
@@ -141,6 +145,23 @@ class RosDashboard:
             result = rospy.ServiceProxy(service, SetDistanceBand)(near, far)
         except (rospy.ROSException, rospy.ServiceException):
             return False, "follower_unavailable"
+        return result.success, result.message
+
+    def set_stride(self, forward, approach):
+        status = self.snapshot()
+        motion = status["motion"]
+        if not status["online"] or not motion or not status["motion_stop_available"]:
+            return False, "motion_unavailable"
+        if not motion["hardware_enabled"]:
+            return False, "hardware_disabled"
+        if motion["phase"] != "standby":
+            return False, "motion_busy"
+        service = rospy.resolve_name("set_stride")
+        try:
+            rospy.wait_for_service(service, timeout=0.6)
+            result = rospy.ServiceProxy(service, SetStride)(forward, approach)
+        except (rospy.ROSException, rospy.ServiceException):
+            return False, "motion_unavailable"
         return result.success, result.message
 
     def tracking(self, command):

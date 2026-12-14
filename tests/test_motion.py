@@ -92,6 +92,7 @@ class MockDevice:
         self.done = False
         self.started = True
         self.request = True
+        self.before_walking = lambda: None
         self.before_gait = lambda: None
         self.stop_error = False
         self.stand_error = False
@@ -118,6 +119,7 @@ class MockDevice:
         return False
 
     def start_walking(self, tolerance, permit):
+        self.before_walking()
         if not permit():
             raise RuntimeError("permit")
         self.trace.append("walking_ready")
@@ -475,6 +477,72 @@ class SessionTest(unittest.TestCase):
         self.tick(.12, distance_m=1.75)
         self.assertEqual(self.gears(), [("gait", .02, 0)])
 
+    def change_before_walking(self, **changes):
+        def update_frame():
+            self.now += .04
+            self.sample = replace(self.sample, received=self.now, **changes)
+            self.device.before_walking = lambda: None
+        self.device.before_walking = update_frame
+
+    def test_departure_prediction_withdrawn_during_recheck_keeps_session(self):
+        self.session.cfg = replace(self.cfg, start_lookahead_s=.6, head_tracking=False,
+                                   yaw_tolerance_deg=6, yaw_hysteresis_deg=1.5)
+        self.session.near_m, self.session.far_m = .95, 1.08
+        self.sample = replace(self.sample, distance_m=1.05)
+        self.session.arm(once=False)
+        self.tick(.46)
+        self.tick(.06, distance_m=1.051)
+        self.tick(.06, distance_m=1.052)
+        self.change_before_walking(bearing_deg=6.5)
+        self.tick(.14, distance_m=1.063, bearing_deg=5.9)
+        self.assertEqual(self.sample.bearing_deg, 6.5)
+        self.assertEqual(self.history[-1], ("armed", "hold", "distance_band", 0))
+        self.assertEqual(self.device.trace, ["claim"])
+        self.assertFalse(self.session.walking)
+        self.tick(.08, distance_m=1.2, bearing_deg=0)
+        self.tick(.50)
+        self.assertEqual(self.device.trace.count("claim"), 1)
+        self.assertEqual(self.gears(), [("gait", .02, 0)])
+
+    def test_forward_recheck_can_defer_for_turn(self):
+        self.session.cfg = replace(self.cfg, head_tracking=False)
+        self.session.arm(once=False)
+        self.change_before_walking(bearing_deg=12)
+        self.tick(.5)
+        self.assertEqual(self.history[-1], ("armed", "hold", "turn_pending", 0))
+        self.assertEqual(self.device.trace, ["claim"])
+        self.tick(.9)
+        self.assertTrue(self.session.walking)
+
+    def test_obstacle_on_walking_recheck_still_exits(self):
+        self.session.arm(once=False)
+        self.change_before_walking(distance_m=1.6, corridor=Corridor(True, True))
+        self.tick(.5)
+        self.assertFalse(self.session.engaged)
+        self.assertEqual(self.device.trace, ["claim", "stop"])
+
+    def test_revoked_walking_recheck_cannot_defer_as_hold(self):
+        self.session.arm(once=False)
+        self.device.before_walking = lambda: setattr(self, "revoked", "estop")
+        self.tick(.5)
+        self.assertFalse(self.session.engaged)
+        self.assertEqual(self.device.trace, ["claim", "stop"])
+
+    def test_changed_track_during_walking_recheck_exits(self):
+        self.session.arm(once=False)
+        self.change_before_walking(distance_m=1.6, track_id=8)
+        self.tick(.5)
+        self.assertFalse(self.session.engaged)
+        self.assertEqual(self.device.trace, ["claim", "stop"])
+
+    def test_single_step_recheck_cannot_resume_later(self):
+        self.session.arm(once=True)
+        self.change_before_walking(distance_m=1.6)
+        self.tick(.5)
+        self.tick(.5, distance_m=2.0)
+        self.assertFalse(self.session.engaged)
+        self.assertEqual(self.device.trace, ["claim", "stop"])
+
     def test_short_hold_reuses_confirmed_walking_pose(self):
         self.session.cfg = replace(self.cfg, walking_ready_hold_s=.70)
         self.entered_walking()
@@ -599,6 +667,40 @@ class SessionTest(unittest.TestCase):
         self.tick(.50)
         self.assertEqual(self.gears(), [("gait", .02, 0)] * 2)
         self.assertEqual(self.device.trace.count("claim"), 1)
+
+    def test_return_at_loss_deadline_requires_stand_and_fresh_pose(self):
+        self.entered_walking()
+        self.tick(.5)
+        self.tick(.125, track_id=None, bearing_deg=None, distance_m=None)
+        self.tick(.125, track_id=7, bearing_deg=0, distance_m=2.0)
+        self.assertEqual(self.device.trace[-1], "stand")
+        self.assertEqual(len(self.gears()), 1)
+        self.tick(.1)
+        self.assertFalse(self.session.walking)
+        self.tick(.4)
+        self.assertTrue(self.session.walking)
+        self.tick(.5)
+        self.assertEqual(len(self.gears()), 2)
+        self.assertEqual(self.device.trace.count("claim"), 1)
+
+    def test_blocked_corridor_on_return_takes_priority_over_resume(self):
+        self.entered_walking()
+        self.tick(.5)
+        self.tick(.1, track_id=None, bearing_deg=None, distance_m=None)
+        self.tick(.2, track_id=7, bearing_deg=0, distance_m=2.0, corridor=Corridor(True, True))
+        self.assertEqual(self.history[-1], ("standby", "none", "obstacle", 1))
+        self.assertEqual(len(self.gears()), 1)
+
+    def test_loss_interrupts_pending_turn_confirmation(self):
+        self.session.cfg = replace(self.cfg, head_tracking=False)
+        self.session.arm(once=False)
+        self.tick(.5, bearing_deg=12)
+        self.tick(.1, track_id=None, bearing_deg=None, distance_m=None)
+        self.tick(1, track_id=7, bearing_deg=12, distance_m=2.0)
+        self.assertEqual(self.history[-1][1:3], ("hold", "turn_pending"))
+        self.assertFalse(self.session.walking)
+        self.tick(.9)
+        self.assertTrue(self.session.walking)
 
     def test_waiting_for_original_target_still_exits_on_camera_timeout(self):
         self.entered_walking()

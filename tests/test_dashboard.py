@@ -10,6 +10,7 @@ from roban_person_follower.dashboard_http import DashboardServer
 class TestDashboard(unittest.TestCase):
     def setUp(self):
         self.band = (1.3, 1.7)
+        self.stride = (.025, .02)
         self.commands = []
         self.motion_commands = []
         self.motion_arm_error = ""
@@ -28,6 +29,12 @@ class TestDashboard(unittest.TestCase):
 
     def set_distance(self, near, far):
         self.band = (near, far)
+        return True, ""
+
+    def set_stride(self, forward, approach):
+        if self.motion_arm_error:
+            return False, self.motion_arm_error
+        self.stride = (forward, approach)
         return True, ""
 
     def tracking(self, command):
@@ -70,6 +77,30 @@ class TestDashboard(unittest.TestCase):
         self.assertIn("multipart/x-mixed-replace", mime)
         self.assertIn(b"Content-Type: image/jpeg\r\n", content)
         self.assertIn(b"fixture-jpeg", content)
+
+    def test_stride_update_does_not_send_motion_or_change_distance(self):
+        payload = {"forward_step_m": .023, "approach_step_m": .018}
+        status, _, result = self.request("POST", "/api/stride", payload)
+        self.assertEqual((status, json.loads(result)["ok"]), (200, True))
+        self.assertEqual(self.stride, (.023, .018))
+        self.assertEqual(self.band, (1.3, 1.7))
+        self.assertEqual(self.motion_commands, [])
+        self.motion_arm_error = "motion_busy"
+        payload["forward_step_m"] = .025
+        status, _, result = self.request("POST", "/api/stride", payload)
+        self.assertEqual((status, json.loads(result)["error"]), (503, "motion_busy"))
+        self.assertEqual(self.stride, (.023, .018))
+
+    def test_stride_rejects_invalid_pairs_and_cross_origin(self):
+        for forward, approach in ((.051, .02), (.02, .021), (.02, 0), (.02, .004),
+                                  ("0.02", .01), (True, .02), (.02, float("nan")), (float("inf"), .02)):
+            payload = {"forward_step_m": forward, "approach_step_m": approach}
+            status, _, result = self.request("POST", "/api/stride", payload)
+            self.assertEqual((status, json.loads(result)["error"]), (400, "invalid_stride"))
+        self.assertEqual(self.request("POST", "/api/stride", {"forward_step_m": .02})[0], 400)
+        self.assertEqual(self.request("POST", "/api/stride", {"forward_step_m": .02, "approach_step_m": .02},
+                                      {"Origin": "http://external.example"})[0], 403)
+        self.assertEqual(self.stride, (.025, .02))
 
     def test_distance_update_and_reflected_status(self):
         status, _, content = self.request("POST", "/api/distance", {"near_m": .95, "far_m": 1.08})

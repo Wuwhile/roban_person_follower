@@ -12,8 +12,8 @@ head_tracking: false
 yaw_tolerance_deg: 6.0
 yaw_hysteresis_deg: 1.5
 turn_delay_s: 0.46
-forward_step_m: 0.02
-approach_step_m: 0.0
+forward_step_m: 0.025
+approach_step_m: 0.02
 forward_yaw_max_deg: 1.0
 start_lookahead_s: 0.60
 stop_lookahead_s: 0.45

@@ -6,7 +6,7 @@ find_package(catkin REQUIRED COMPONENTS message_generation sensor_msgs std_msgs)
 catkin_python_setup()
 
 add_message_files(FILES Target.msg Status.msg)
-add_service_files(FILES SetDistanceBand.srv)
+add_service_files(FILES SetDistanceBand.srv SetStride.srv)
 generate_messages(DEPENDENCIES std_msgs)
 
 catkin_package(CATKIN_DEPENDS message_runtime sensor_msgs std_msgs)
