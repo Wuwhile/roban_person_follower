@@ -4,6 +4,7 @@
   <arg name="depth_profile" default=""/>
   <arg name="log_dir" default=""/>
   <arg name="enable_motion" default="false"/>
+  <arg name="defer_motion" default="false"/>
   <arg name="motion_profile" default="$(find roban_person_follower)/config/motion.yaml"/>
   <arg name="motion_state_dir" default=""/>
   <arg name="dashboard" default="false"/>
@@ -50,6 +51,7 @@
       <rosparam command="load" file="$(arg motion_profile)"/>
       <param name="mode" type="str" value="$(arg mode)"/>
       <param name="enable_motion" type="bool" value="$(arg enable_motion)"/>
+      <param name="defer_motion" type="bool" value="$(arg defer_motion)"/>
       <param name="state_dir" type="str" value="$(arg motion_state_dir)"/>
       <param name="log_dir" type="str" value="$(arg log_dir)"/>
     </node>

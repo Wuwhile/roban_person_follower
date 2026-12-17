@@ -70,7 +70,7 @@ class DashboardRequest(BaseHTTPRequestHandler):
         if origin is not None and origin.lower() != "http://" + self.headers["Host"].lower():
             self.json(403, {"error": "cross_origin_request"})
             return
-        if self.path not in ("/api/distance", "/api/stride", "/api/tracking", "/api/motion"):
+        if self.path not in ("/api/distance", "/api/stride", "/api/tracking", "/api/motion", "/api/motion/connect"):
             self.json(404, {"error": "not_found"})
             return
         if self.headers.get_content_type() != "application/json":
@@ -94,6 +94,10 @@ class DashboardRequest(BaseHTTPRequestHandler):
                 if not valid_stride(forward, approach):
                     raise ValueError
                 success, reason = self.server.backend.set_stride(forward, approach)
+            elif self.path == "/api/motion/connect":
+                if data:
+                    raise ValueError
+                success, reason = self.server.backend.connect_motion()
             elif self.path == "/api/tracking":
                 command = data["command"]
                 if command not in ("start", "stop", "end"):

@@ -16,6 +16,7 @@ import message_filters
 import rospy
 from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import String
+from std_srvs.srv import Trigger
 
 from roban_person_follower.bodyhub import BodyHub
 from roban_person_follower.core import Settings, usable_distance
@@ -82,7 +83,8 @@ class MotionNode:
             fcntl.flock(self.state_guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
             self.device = BodyHub(rospy, state_dir/"motion-gait-journal.json",
                                   walk_head_pitch_deg=self.cfg.walk_head_pitch_deg)
-            self.session = MotionSession(self.device, self.cfg, self.near, self.far, self.inputs, self.notify, self.lock)
+            if not rospy.get_param("~defer_motion", False):
+                self.session = self.new_session()
 
         self.preview = FollowMotion(self.cfg, self.near, self.far)
         self.status_sub = rospy.Subscriber("status", Status, self.receive_status, queue_size=5)
@@ -97,6 +99,43 @@ class MotionNode:
         self.notify("estop" if self.estop else "standby", "none", "startup", 0)
 
         self.stride_service = rospy.Service("set_stride", SetStride, self.set_stride)
+
+        if self.device is not None and self.session is None:
+            self.connect_service = rospy.Service("connect_motion", Trigger, self.connect_motion)
+
+    def new_session(self):
+        return MotionSession(self.device, self.cfg, self.near, self.far, self.inputs, self.notify, self.lock)
+
+    def connect_motion(self, _request):
+        # Serialize with the worker but keep stop/estop callbacks responsive during readback.
+        if not self.worker_lock.acquire(blocking=False):
+            return False, "motion_busy"
+        try:
+            with self.lock:
+                if self.estop:
+                    return False, "estop"
+                if self.session is not None:
+                    return True, ""
+                if self.device is None:
+                    return False, "hardware_disabled"
+                if self.queue or self.pending_band is not None:
+                    return False, "motion_busy"
+            try:
+                owner = self.device.service("GetMasterID", "status", timeout=.65).data
+                state = self.device.service("GetStatus", "status", timeout=.65).data
+            except Exception as error:
+                rospy.logwarn("Cannot read BodyHub status: %s", error)
+                return False, "bodyhub_unavailable"
+            if (owner, state) != (0, "preReady"):
+                return False, "bodyhub_busy"
+            with self.lock:
+                if self.estop or self.queue or self.pending_band is not None or rospy.is_shutdown():
+                    return False, "estop" if self.estop else "motion_busy"
+                self.session = self.new_session()
+                self.notify("standby", "none", "startup", 0)
+            return True, ""
+        finally:
+            self.worker_lock.release()
 
     def set_stride(self, req):
         forward, approach = req.forward_step_m, req.approach_step_m
@@ -182,6 +221,8 @@ class MotionNode:
                     except OSError as error:
                         rospy.logerr("Cannot persist emergency-stop latch: %s", error)
                 self.revoked = "estop" if self.estop else "operator_stop"
+            if value in ("arm", "arm_once") and self.device is not None and self.session is None:
+                return  # Never replay a pre-connection command.
             self.queue.append(value)
 
     def receive_info(self, msg):
@@ -244,7 +285,7 @@ class MotionNode:
         sample = Perception(received, True, distance, bearing, corridor, track_id)
         with self.lock:
             if self.sample_stamp is None or target.header.stamp > self.sample_stamp:
-                self.sample = sample
+                self.sample = sample.with_history(self.sample)
                 self.sample_stamp = target.header.stamp
 
     def inputs(self):
@@ -255,6 +296,7 @@ class MotionNode:
     def notify(self, phase, action, reason, steps):
         next_status = dict(phase=phase, action=action, reason=reason, steps=steps,
                            hardware_enabled=self.session is not None, field_calibrated=self.calibrated,
+                           connection_pending=self.device is not None and self.session is None,
                            obstacle_depth_source=self.depth_source)
         if next_status != self.status:
             self.status = next_status
@@ -318,7 +360,7 @@ class MotionNode:
                         self.command(value)
                     if self.session:
                         self.session.tick()
-                    elif not self.estop:
+                    elif self.device is None and not self.estop:
                         sample, revoked = self.inputs()
                         if not revoked and (self.status.get("phase") == "shadow" or (sample and sample.enabled)):
                             intent = self.preview.decide(monotonic(), sample, 0.0)

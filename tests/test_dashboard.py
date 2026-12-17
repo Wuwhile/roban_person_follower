@@ -13,6 +13,7 @@ class TestDashboard(unittest.TestCase):
         self.stride = (.025, .02)
         self.commands = []
         self.motion_commands = []
+        self.connections = 0
         self.motion_arm_error = ""
         self.server = DashboardServer(0, Path(__file__).resolve().parents[1] / "web", self)
         self.thread = Thread(target=self.server.serve_forever, kwargs={"poll_interval": .02})
@@ -40,6 +41,10 @@ class TestDashboard(unittest.TestCase):
     def tracking(self, command):
         self.commands.append(command)
         return True, ""
+
+    def connect_motion(self):
+        self.connections += 1
+        return not self.motion_arm_error, self.motion_arm_error
 
     def arm_motion(self, command):
         if self.motion_arm_error:
@@ -77,6 +82,20 @@ class TestDashboard(unittest.TestCase):
         self.assertIn("multipart/x-mixed-replace", mime)
         self.assertIn(b"Content-Type: image/jpeg\r\n", content)
         self.assertIn(b"fixture-jpeg", content)
+
+    def test_connect_has_its_own_route_and_never_dispatches_commands(self):
+        self.assertIn('id="connect-motion"', self.request("GET", "/")[2].decode())
+        path = "/api/motion/connect"
+        self.assertEqual(self.request("GET", path)[0], 404)
+        self.assertEqual(self.request("POST", path, {}, {"Origin": "http://external.example"})[0], 403)
+        self.assertEqual(self.request("POST", path, {"command": "arm"})[0], 400)
+        self.assertEqual(self.connections, 0)
+        self.assertEqual(self.request("POST", path, {})[0], 200)
+        self.motion_arm_error = "bodyhub_busy"
+        status, _, content = self.request("POST", path, {})
+        self.assertEqual((status, json.loads(content)["error"]), (503, "bodyhub_busy"))
+        self.assertEqual(self.connections, 2)
+        self.assertEqual(self.motion_commands + self.commands, [])
 
     def test_stride_update_does_not_send_motion_or_change_distance(self):
         payload = {"forward_step_m": .023, "approach_step_m": .018}

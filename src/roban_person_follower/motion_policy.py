@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from math import atan2, cos, degrees, isfinite, radians, sin
 from typing import Optional
 
@@ -27,9 +27,11 @@ class MotionSettings:
     yaw_tolerance_deg: float = 8.0
     yaw_hysteresis_deg: float = 0.0
     turn_delay_s: float = 0.85
+    repeat_turn_confirm_s: float = 0.0
     forward_step_m: float = 0.02
     approach_step_m: float = 0.0
     forward_yaw_max_deg: float = 0.0
+    arc_limit_deg: float = 0.0
     start_lookahead_s: float = 0.0
     stop_lookahead_s: float = 0.0
     walking_ready_hold_s: float = 0.0
@@ -68,6 +70,8 @@ class MotionSettings:
         if not (0 < self.forward_step_m <= 0.05 and 0 < self.turn_step_deg <= 8
                 and (self.approach_step_m == 0.0 or 0.005 <= self.approach_step_m <= self.forward_step_m)
                 and 0 <= self.forward_yaw_max_deg <= 3
+                and (self.arc_limit_deg == 0 or
+                     self.yaw_tolerance_deg + self.yaw_hysteresis_deg < self.arc_limit_deg <= 12)
                 and 0 < self.head_step_deg <= self.head_limit_deg <= 25
                 and 0 < self.neutral_tolerance_deg <= 3
                 and self.neutral_tolerance_deg < self.yaw_tolerance_deg <= 15
@@ -77,6 +81,7 @@ class MotionSettings:
                 and 0 <= self.start_lookahead_s <= 0.8 and 0 <= self.stop_lookahead_s <= 0.8
                 and 0 <= self.walking_ready_hold_s <= 1
                 and 0.2 <= self.head_settle_s < self.turn_delay_s
+                and (self.repeat_turn_confirm_s == 0 or .2 <= self.repeat_turn_confirm_s <= self.head_settle_s)
                 and 0 < self.perception_timeout_s <= 0.5
                 and 0 <= self.target_depth_grace_s <= 0.25
                 and 0 < self.request_max_age_s < self.request_timeout_s <= 2
@@ -166,6 +171,21 @@ class Perception:
     bearing_deg: Optional[float]
     corridor: Corridor
     track_id: Optional[int] = None
+    previous_depth_at: Optional[float] = None
+
+    @property
+    def depth_stamp(self):
+        if not self.enabled or self.track_id is None or self.bearing_deg is None:
+            return None
+        return self.received if self.distance_m is not None else self.previous_depth_at
+
+    def with_history(self, previous):
+        # ROS callbacks can receive multiple frames while BodyHub changes pose.
+        stamp = None
+        if (self.distance_m is None and previous is not None
+                and self.track_id == previous.track_id and previous.received < self.received):
+            stamp = previous.depth_stamp
+        return replace(self, previous_depth_at=stamp)
 
 
 @dataclass(frozen=True)
@@ -184,9 +204,12 @@ class FollowMotion:
         self.settings = settings
         self.near_m = near_m
         self.far_m = far_m
+        self.short_approach = False
+        self.reset_turn()
+
+    def reset_turn(self):
         self.off_center_since = None
         self.off_center_side = None
-        self.short_approach = False
 
     def decide(self, now, sample, head_deg):
         cfg = self.settings

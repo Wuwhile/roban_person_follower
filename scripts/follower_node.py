@@ -18,8 +18,9 @@ from roban_person_follower.image import decode_image
 from roban_person_follower.model import default_model_path, ros_data_dir
 from roban_person_follower.msg import Status, Target
 from roban_person_follower.srv import SetDistanceBand, SetDistanceBandResponse
+from roban_person_follower.reid import PersonReID
 from roban_person_follower.run_log import RunLog
-from roban_person_follower.tracker import PersonTracker
+from roban_person_follower.tracker import PersonTracker, TargetGuard
 from roban_person_follower.watchdog import FrameWatchdog
 
 
@@ -67,7 +68,16 @@ class FollowerNode:
         if rospy.get_param("~depth_correction_enabled", False):
             depth_correction = DepthCorrection(**rospy.get_param("~depth_correction"))
         self.detector = PersonDetector(model, self.settings.inference_threads)
-        self.tracker = PersonTracker(self.settings.min_depth_coverage, depth_correction)
+        self.reid = None
+        if self.mode != "observe" and rospy.get_param("~enable_reid", True):
+            try:
+                self.reid = PersonReID()
+                rospy.loginfo("OSNet person re-identification enabled")
+            except Exception as error:
+                rospy.logwarn("OSNet unavailable, same-ID recovery only: %s", error)
+        self.tracker = PersonTracker(self.settings.min_depth_coverage, depth_correction,
+                                     track_buffer=30 if self.mode == "observe" else 60)
+        self.guard = TargetGuard()
         self.follower = Follower(self.settings, keep_lost_target=self.mode != "observe")
         self.target_pub = rospy.Publisher("target", Target, queue_size=1, latch=True)
         self.status_pub = rospy.Publisher("status", Status, queue_size=1, latch=True)
@@ -151,6 +161,8 @@ class FollowerNode:
                 return
             if decision is None:
                 return
+            if self.follower.track_id is None:
+                self.guard = TargetGuard()
             self.command_generation += 1
             self.pending = None
             self.watchdog.reset(monotonic())
@@ -173,17 +185,32 @@ class FollowerNode:
                     self.report_frame_error(pair, generation, "invalid_frame")
                     continue
                 try:
-                    tracks = self.tracker.update(self.detector.detect(bgr), depth)
+                    tracks = self.tracker.update(self.detector.detect(bgr), depth,
+                                                 protect=self.mode != "observe")
                 except Exception as error:
                     rospy.logerr_throttle(5, f"Person inference failed: {error}")
                     self.report_frame_error(pair, generation, "inference_error")
                     continue
 
+                stamp = pair.rgb.header.stamp.to_sec()
+                feature = None
+                with self.lock:
+                    crop = None
+                    if self.reid is not None and generation == self.command_generation and self.follower.enabled:
+                        guard = self.guard
+                        crop = guard.feature_track(tracks, stamp)
+                if crop is not None:
+                    try:
+                        edge = len(tracks) == 1 and guard.edge_crop_allowed(crop, bgr, depth)
+                        feature = self.reid.extract(bgr, crop.box, allow_edge=edge)
+                    except Exception as error:
+                        rospy.logwarn_throttle(5, f"OSNet unavailable for this frame: {error}")
                 with self.lock:
                     if not self.can_publish(pair, generation):
                         continue
                     self.last_image, self.last_header = bgr, pair.rgb.header
-                    decision = self.follower.evaluate(tracks, bgr.shape[1])
+                    decision = self.guard.evaluate(self.follower, tracks, bgr, stamp, feature,
+                                                   depth=depth, blocked=self.tracker.blocked)
                     self.publish("frame", decision, pair, tracks)
         except Exception as error:
             self.worker_error = error
@@ -230,13 +257,24 @@ class FollowerNode:
             distance_m=distance if distance is not None else float("nan"),
         ))
         self.debug_pub.publish(debug)
-        self.log.record(event, now.to_sec(), self.mode, self.follower.enabled, decision, distance, pair)
+        self.log.record(event, now.to_sec(), self.mode, self.follower.enabled, decision, distance, pair,
+                        locked_id=self.follower.track_id, tracks=tracks, raw_id=self.guard.raw_id,
+                        reid_score=self.guard.similarity if event == "frame" else None,
+                        reid_min=self.guard.min_similarity if event == "frame" else None,
+                        reference_count=len(self.guard.references),
+                        enrollment=self.guard.enrollment if self.reid is not None else "off",
+                        match_method=self.guard.match_method if event == "frame" else "",
+                        clear_frames=len(self.guard.clear_scores) if event == "frame" else None)
 
     def annotate(self, decision, tracks):
         image = self.last_image.copy()
         height, width = image.shape[:2]
+        selected_id = self.guard.raw_id
+        if selected_id is None and decision.target is not None:
+            selected_id = decision.target.track_id
         for track in tracks:
-            selected = decision.target is not None and track.track_id == decision.target.track_id
+            selected = (decision.target is not None and track.track_id == selected_id
+                        and usable_distance(track.distance_m) and self.follower.enabled)
             color = (60, 230, 100) if selected else (40, 200, 255)
             x1, y1, x2, y2 = (int(value) for value in track.box)
             left, right = max(0, x1), min(width - 1, x2)
@@ -245,9 +283,23 @@ class FollowerNode:
                 continue
             distance = f"{track.distance_m:.2f} m" if usable_distance(track.distance_m) else "no depth"
             cv2.rectangle(image, (left, top), (right, bottom), color, 2)
-            cv2.putText(image, f"#{track.track_id} {distance}", (left, max(44, top - 5)),
+            identity = f"T{track.track_id}"
+            if selected and self.follower.track_id is not None:
+                identity = f"#{self.follower.track_id} / {identity}"
+            cv2.putText(image, f"{identity} {distance}", (left, max(44, top - 5)),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.55, color, 2, cv2.LINE_AA)
         label = f"{self.mode.upper()} | {decision.action.upper()}"
+        if self.follower.track_id is not None and self.follower.enabled and self.reid is not None:
+            if self.guard.expired:
+                label += " | ReID expired"
+            elif self.guard.ready:
+                label += " | ReID 3/3"
+                if self.guard.clear_scores:
+                    label += f" | RGB-D {len(self.guard.clear_scores)}"
+                elif self.guard.outfit_scores:
+                    label += f" | match {len(self.guard.outfit_scores)}/9"
+            else:
+                label += f" | ReID {len(self.guard.references)}/3 {self.guard.enrollment}"
         if decision.stop_reason:
             label += f" | {decision.stop_reason}"
         cv2.rectangle(image, (0, 0), (width, 27), (24, 24, 24), cv2.FILLED)

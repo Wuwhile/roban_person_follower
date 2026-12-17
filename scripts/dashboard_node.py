@@ -11,6 +11,7 @@ import cv2
 import rospy
 from sensor_msgs.msg import Image
 from std_msgs.msg import String
+from std_srvs.srv import Trigger
 
 from roban_person_follower.dashboard_http import DashboardServer
 from roban_person_follower.image import decode_image
@@ -53,6 +54,7 @@ class RosDashboard:
         try:
             raw = json.loads(msg.data)
             motion = {key: raw[key] for key in ("phase", "action", "reason", "steps", "hardware_enabled")}
+            motion["connection_pending"] = raw.get("connection_pending") is True
             for key in ("forward_step_m", "approach_step_m"):
                 value = raw.get(key)
                 if type(value) in (float, int) and 0 <= value <= .05:
@@ -101,6 +103,10 @@ class RosDashboard:
     def motion_arm_error(self, online, motion):
         if not online or motion is None:
             return "motion_unavailable"
+        if motion["phase"] == "estop":
+            return "estop"
+        if motion["connection_pending"]:
+            return "connection_required"
         if motion["hardware_enabled"] is not True:
             return motion["reason"] if motion["reason"] == "calibration_required" else "hardware_disabled"
         if motion["phase"] != "standby":
@@ -118,6 +124,25 @@ class RosDashboard:
         if distance < self.status["near_m"] - 1e-6:
             return "too_close"
         return ""
+
+    def connect_motion(self):
+        status = self.snapshot()
+        motion = status["motion"]
+        if not status["online"] or not motion or not status["motion_stop_available"]:
+            return False, "motion_unavailable"
+        if motion["phase"] != "standby":
+            return False, "estop" if motion["phase"] == "estop" else "motion_busy"
+        if motion["hardware_enabled"] is True:
+            return True, ""
+        if not motion["connection_pending"]:
+            return False, "hardware_disabled"
+        service = rospy.resolve_name("connect_motion")
+        try:
+            rospy.wait_for_service(service, timeout=0.6)
+            result = rospy.ServiceProxy(service, Trigger)()
+        except (rospy.ROSException, rospy.ServiceException):
+            return False, "motion_unavailable"
+        return result.success, result.message
 
     def arm_motion(self, command):
         status = self.snapshot()

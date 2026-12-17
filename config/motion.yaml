@@ -12,9 +12,11 @@ head_tracking: false
 yaw_tolerance_deg: 6.0
 yaw_hysteresis_deg: 1.5
 turn_delay_s: 0.46
+repeat_turn_confirm_s: 0.20
 forward_step_m: 0.025
 approach_step_m: 0.02
-forward_yaw_max_deg: 1.0
+forward_yaw_max_deg: 0.0
+arc_limit_deg: 0.0
 start_lookahead_s: 0.60
 stop_lookahead_s: 0.45
 walking_ready_hold_s: 0.70

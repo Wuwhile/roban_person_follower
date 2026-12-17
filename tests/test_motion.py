@@ -596,6 +596,294 @@ class SessionTest(unittest.TestCase):
         self.assertTrue(self.session.forward_draining)
         self.assertEqual(self.history[-1], ("armed", "hold", "approach_braking", 3))
 
+    def complete_pivot(self, bearing=15):
+        self.session.cfg = replace(self.cfg, head_tracking=False, yaw_tolerance_deg=6,
+                                   yaw_hysteresis_deg=1.5, turn_delay_s=.46,
+                                   repeat_turn_confirm_s=.20, forward_step_m=.03, approach_step_m=.02)
+        self.session.arm(once=False)
+        self.tick(.5, bearing_deg=bearing)
+        self.tick(.3)
+        self.assertFalse(self.session.walking)
+        self.tick(.2)
+        self.tick(.5)
+        self.tick(1.8)
+        self.assertEqual(len(self.gears()), 1)
+        self.device.done = True
+        self.tick(.12)
+        self.device.done = False
+
+    def test_repeat_pivot_uses_new_same_side_frames_after_completion(self):
+        for bearing in (15, -15):
+            with self.subTest(bearing=bearing):
+                self.setUp()
+                self.complete_pivot(bearing)
+                turn = ("gait", 0, 4 if bearing > 0 else -4)
+                self.tick(.04)
+                self.tick(.08)
+                self.tick(.08)
+                self.assertEqual(self.gears(), [turn])
+                self.tick(.08)
+                self.assertEqual(self.gears(), [turn, turn])
+                self.tick(.5)
+                self.assertEqual(self.gears(), [turn, turn])
+
+    def test_repeat_requires_new_frames_after_pivot_and_a_gait_request(self):
+        self.complete_pivot()
+        self.now += .11
+        self.session.tick()
+        self.tick(.05)
+        self.tick(.08)
+        self.tick(.08)
+        self.assertEqual(len(self.gears()), 1)
+        self.device.request = False
+        self.tick(.08)
+        self.assertEqual(len(self.gears()), 1)
+        self.device.request = True
+        self.tick(.04)
+        self.assertEqual(self.gears(), [("gait", 0, 4)] * 2)
+
+    def test_repeat_cancelled_by_target_loss(self):
+        self.complete_pivot()
+        self.tick(.04)
+        self.tick(.08, track_id=None, bearing_deg=None, distance_m=None)
+        for _ in range(4):
+            self.tick(.08, track_id=7, bearing_deg=15, distance_m=2.)
+        self.assertEqual(len(self.gears()), 1)
+
+    def test_repeated_frame_or_sample_gap_cannot_confirm_repeat(self):
+        self.complete_pivot()
+        self.tick(.05)
+        self.now += .22
+        self.session.tick()
+        self.tick(.04)
+        self.assertEqual(len(self.gears()), 1)
+
+    def test_repeat_cancelled_by_center_or_reversal(self):
+        self.complete_pivot()
+        self.tick(.04)
+        self.tick(.08, bearing_deg=4)
+        for _ in range(4):
+            self.tick(.08, bearing_deg=-14)
+        self.assertEqual(len(self.gears()), 1)
+        self.tick(.08)
+        self.assertEqual(len(self.gears()), 1)
+        self.tick(.5)
+        self.assertEqual(self.gears()[-1], ("gait", 0, -4))
+
+    def test_forward_after_pivot_still_needs_settled_frame_and_has_no_yaw(self):
+        self.complete_pivot()
+        for _ in range(4):
+            self.tick(.1, bearing_deg=5)
+        self.assertEqual(len(self.gears()), 1)
+        self.tick(.08)
+        self.tick(.5, bearing_deg=-5)
+        self.assertEqual(self.gears(), [("gait", 0, 4), ("gait", .03, 0), ("gait", .03, 0)])
+
+    def test_repeat_pivot_requires_uninterrupted_depth(self):
+        self.complete_pivot()
+        self.tick(.04)
+        self.tick(.08, distance_m=None)
+        for _ in range(4):
+            self.tick(.08, distance_m=2.)
+        self.assertEqual(len(self.gears()), 1)
+
+    def test_repeat_rechecks_latest_frame_and_stop_before_publication(self):
+        for change in (dict(bearing_deg=-15), dict(distance_m=1.65), dict(distance_m=None),
+                       dict(track_id=8), dict(corridor=Corridor(True, True)), dict(enabled=False), {}):
+            with self.subTest(change=change):
+                self.setUp()
+                self.complete_pivot()
+                self.tick(.04)
+                self.tick(.08)
+                self.tick(.08)
+                def interrupt():
+                    if change:
+                        self.sample = replace(self.sample, **change)
+                    else:
+                        self.revoked = "operator_stop"
+                self.device.before_gait = interrupt
+                self.tick(.08)
+                self.assertEqual(len(self.gears()), 1)
+                if change == dict(bearing_deg=-15):
+                    self.device.before_gait = lambda: None
+                    self.tick(.04, bearing_deg=15)
+                    self.assertEqual(len(self.gears()), 1)
+
+    def begin_steering_stream(self):
+        self.session.cfg = replace(self.cfg, head_tracking=False, yaw_tolerance_deg=6,
+                                   yaw_hysteresis_deg=1.5, turn_delay_s=.46, forward_yaw_max_deg=1,
+                                   arc_limit_deg=10.5, forward_step_m=.03, approach_step_m=.02)
+        self.entered_walking()
+        self.tick(.5)
+
+    def test_moderate_offset_keeps_stream_and_shortens_stride(self):
+        self.begin_steering_stream()
+        for angle in (9, 8, 4, -9):
+            self.tick(.5, bearing_deg=angle)
+        self.assertEqual(self.gears(), [("gait", .03, 0), ("gait", .02, 1), ("gait", .02, 1),
+                                        ("gait", .03, 1), ("gait", .02, -1)])
+        self.assertFalse(self.session.forward_draining)
+
+    def test_persistent_offset_drains_then_pivots(self):
+        self.begin_steering_stream()
+        for _ in range(4):
+            self.tick(.5, bearing_deg=9)
+        self.assertEqual(self.gears(), [("gait", .03, 0)] + [("gait", .02, 1)] * 3)
+        self.assertTrue(self.session.forward_draining)
+        self.device.done = True
+        self.tick(.2)
+        self.device.done = False
+        self.tick(.1)
+        self.assertEqual(self.gears()[-1], ("gait", 0, 4))
+        self.device.done = True
+        self.tick(.5, bearing_deg=6)
+        self.device.done = False
+        self.tick(.25, bearing_deg=11)
+        self.tick(.25, bearing_deg=6)
+        self.assertEqual(self.gears()[-1], ("gait", .03, 1))
+
+    def test_arc_requires_room_and_started_feedback(self):
+        self.begin_steering_stream()
+        self.device.started = False
+        self.tick(.10, bearing_deg=9)
+        self.device.started = True
+        self.tick(.10, distance_m=1.79)
+        self.tick(.40)
+        self.assertEqual(self.gears(), [("gait", .03, 0)])
+        self.assertTrue(self.session.forward_draining)
+
+    def test_large_offset_still_drains_without_arc(self):
+        self.begin_steering_stream()
+        self.tick(.1, bearing_deg=-11)
+        self.tick(.5)
+        self.assertTrue(self.session.forward_draining)
+        self.assertEqual(self.gears(), [("gait", .03, 0)])
+
+    def test_arc_recheck_rejects_closing_target_and_depth_loss(self):
+        self.begin_steering_stream()
+        for distance in (1.79, None):
+            self.device.before_gait = lambda: setattr(self, "sample", replace(self.sample, distance_m=distance))
+            self.tick(.2, distance_m=2, bearing_deg=9)
+        self.assertEqual(self.gears(), [("gait", .03, 0)])
+        self.assertEqual(self.session.arc_steps, 0)
+
+    def test_arc_rejects_blocked_corridor_and_does_not_mask_stop(self):
+        self.begin_steering_stream()
+        self.tick(.1, bearing_deg=9, corridor=Corridor(True, True))
+        self.assertEqual(self.history[-1], ("standby", "none", "obstacle", 1))
+        self.assertEqual(self.gears(), [("gait", .03, 0)])
+
+    def test_arc_not_used_to_start_from_standstill(self):
+        self.session.cfg = replace(self.cfg, arc_limit_deg=10.5, head_tracking=False,
+                                   forward_yaw_max_deg=1, yaw_tolerance_deg=6, turn_delay_s=.46)
+        self.session.arm(once=False)
+        self.tick(.5, bearing_deg=-9)
+        self.tick(.5)
+        self.tick(.5)
+        self.assertEqual(self.gears(), [("gait", 0, -4)])
+
+    def test_arc_rechecks_new_direction_before_sending(self):
+        self.begin_steering_stream()
+        for angle in (-9, 15):
+            self.device.before_gait = lambda: setattr(self, "sample", replace(self.sample, bearing_deg=angle))
+            self.tick(.5, bearing_deg=9)
+        self.assertEqual(self.gears(), [("gait", .03, 0)])
+
+    def slow_start(self, final_frame_missing=False, no_frames=False):
+        start = self.device.start_walking
+        def slow(tolerance, permit):
+            start(tolerance, permit)
+            self.now += 2
+            if not no_frames:
+                self.sample = replace(self.sample, received=self.now-.105)
+                if final_frame_missing:
+                    self.sample = replace(self.sample, received=self.now-.065, distance_m=None).with_history(self.sample)
+            return self.now
+        self.device.start_walking = slow
+        self.entered_walking()
+
+    def test_slow_start_counts_last_real_depth_not_pose_start(self):
+        self.slow_start()
+        self.tick(.04, distance_m=None)
+        self.assertAlmostEqual(self.now-self.session.last_depth_at, .145)
+        self.assertEqual(self.history[-1][2], "waiting_for_target_depth")
+        self.tick(.04, distance_m=2.)
+        self.assertEqual(self.gears(), [])
+        self.tick(.4)
+        self.assertEqual(self.gears(), [("gait", .02, 0)])
+
+    def test_missing_depth_at_pose_return_does_not_erase_last_valid_stamp(self):
+        self.slow_start(final_frame_missing=True)
+        self.tick(.04)
+        self.assertEqual(self.history[-1][2], "waiting_for_target_depth")
+        self.tick(.11)
+        self.assertEqual(self.device.trace[-1], "stand")
+        self.assertTrue(self.session.engaged)
+        self.assertFalse(self.session.walking)
+        self.assertEqual(self.gears(), [])
+        self.tick(.5, distance_m=2.)
+        self.tick(.1)
+        self.tick(.1, distance_m=None)
+        self.tick(.1, distance_m=2.)
+        self.tick(.1)
+        self.tick(.1)
+        self.assertFalse(self.session.walking)
+        self.tick(.1)
+        self.assertTrue(self.session.walking)
+        self.assertEqual(self.device.trace.count("claim"), 1)
+        self.assertEqual(self.gears(), [])
+        self.tick(.5, distance_m=2.)
+        self.assertEqual(self.gears(), [("gait", .02, 0)])
+
+    def test_second_startup_depth_timeout_exits(self):
+        self.slow_start(final_frame_missing=True)
+        self.tick(.04)
+        self.tick(.11)
+        self.tick(.5, distance_m=2.)
+        for _ in range(3):
+            self.tick(.1)
+        self.assertEqual(self.device.trace.count("walking_ready"), 2)
+        self.tick(.04)
+        self.tick(.11)
+        self.assertEqual(self.history[-1], ("standby", "none", "target_depth_timeout", 0))
+        self.assertEqual(self.device.trace.count("stand"), 1)
+        self.assertEqual(self.gears(), [])
+
+    def test_startup_depth_retry_cannot_use_repeated_frames_or_changed_target(self):
+        self.slow_start(final_frame_missing=True)
+        self.tick(.04)
+        self.tick(.11)
+        self.tick(.5, distance_m=2.)
+        self.now += .3
+        self.session.tick()
+        self.tick(.04)
+        self.assertFalse(self.session.walking)
+        self.tick(.1, track_id=8)
+        self.assertEqual(self.history[-1][2], "target_changed")
+        self.assertEqual(self.gears(), [])
+
+    def test_unconfirmed_stand_cannot_retry_after_depth_timeout(self):
+        self.slow_start(final_frame_missing=True)
+        self.tick(.04)
+        self.device.stand_error = True
+        self.tick(.11)
+        self.assertFalse(self.session.engaged)
+        self.assertIn("stand unconfirmed", self.history[-1][2])
+        self.assertEqual(self.gears(), [])
+
+    def test_no_frames_during_pose_cannot_create_grace(self):
+        self.slow_start(no_frames=True)
+        self.tick(.04, distance_m=None)
+        self.assertEqual(self.history[-1][2], "target_depth_timeout")
+        self.assertEqual(self.gears(), [])
+
+    def test_depth_history_never_crosses_track_or_loss(self):
+        missing = replace(self.sample, received=self.now+.04, distance_m=None)
+        self.assertEqual(missing.with_history(self.sample).depth_stamp, self.now)
+        for previous in (None, replace(self.sample, track_id=8), replace(self.sample, bearing_deg=None),
+                         replace(self.sample, track_id=None), replace(self.sample, enabled=False)):
+            self.assertIsNone(missing.with_history(previous).depth_stamp)
+
     def test_transient_turn_pending_does_not_force_the_end_of_a_forward_stream(self):
         self.session.cfg = replace(self.cfg, head_tracking=False, yaw_tolerance_deg=6, yaw_hysteresis_deg=1.5)
         self.entered_walking()

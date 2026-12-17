@@ -15,6 +15,8 @@ const motionCommands = Array.from(document.querySelectorAll("[data-motion]"));
 let online = false;
 let editing = false;
 let saving = false;
+const connectMotion = byId("connect-motion");
+let connectingMotion = false;
 let sendingMotion = false;
 let sendingStop = false;
 let motionStopAvailable = false;
@@ -31,14 +33,27 @@ const labels = {
   recovering: "正在确认站定",
   arming: "正在取得控制权", stopping: "正在停车", stop_unconfirmed: "停车回报未确认", estop: "急停",
   startup: "系统启动", frame_timeout: "相机数据超时", perception_timeout: "感知数据超时",
+  target_searching: "等待原目标返回", reid_confirming: "正在复核新轨迹",
+  reid_crop: "等待清晰的单人画面", reid_mismatch: "外观不符，继续等待原目标",
+  reid_ambiguous: "多人同框，暂不恢复跟随",
+  reid_color: "衣着颜色差异较大，请调整朝向或光照",
+  reid_low_score: "相似度不足，请保持入镜并尝试原来的朝向",
+  target_confirming: "正在确认目标", target_recovering: "正在复核原目标",
+  target_overlap: "多人重叠，等待分开", target_mismatch: "目标外观或位置变化过大",
+  target_id_missing: "画面中未找到原 ID", target_recovery_depth: "等待原目标深度",
+  target_stale: "等待新画面", target_reselect: "原目标已超时，请重新选人",
   waiting_for_frame: "等待新帧", target_lost: "目标丢失", target_ambiguous: "目标不明确",
   ambiguous_target: "目标不明确", target_or_depth_lost: "目标或深度丢失", invalid_depth: "深度无效",
   waiting_for_target_depth: "暂停发步，等待目标深度", target_depth_timeout: "目标深度恢复超时",
   target_changed: "目标轨迹变更",
+  view_obstructed: "视野受遮挡或测距无效，等待清晰画面",
   invalid_frame: "相机帧错误", inference_error: "检测失败", too_close: "目标过近",
   operator_stop: "操作员停车", operator_end: "操作员释放目标", obstacle: "前方有障碍",
   forward_coverage_lost: "前方深度覆盖不足", distance_band_changed: "已调整距离区间",
   calibration_required: "待现场标定", hardware_disabled: "步态未启用",
+  connection_required: "连接后保持待机，开始跟随需另行操作",
+  bodyhub_busy: "BodyHub 尚未回到空闲状态，请确认机器人已停稳后重试。",
+  bodyhub_unavailable: "无法读取 BodyHub 状态，请检查机器人启动情况。",
   motion_unavailable: "步态节点未连接", motion_busy: "步态会话已启用或尚未回到待机",
   tracking_required: "请先开始识别", target_required: "等待锁定目标", target_depth_required: "等待目标的有效深度",
   walking_ready: "行走准备就绪", step_complete: "步态完成", head: "头部调整",
@@ -125,6 +140,19 @@ function setActions() {
   });
 }
 
+function renderMotionLink(motion) {
+  const state = byId("motion-link-state");
+  const reachable = motionStopAvailable && Boolean(motion.phase);
+  const connected = reachable && motion.hardware_enabled === true;
+  const pending = reachable && motion.connection_pending === true;
+  state.classList.toggle("connected", connected);
+  state.textContent = connected ? "已连接" : !online ? "等待数据"
+    : !reachable ? "离线" : !pending ? "未启用" : connectingMotion ? "连接中…" : "未连接";
+  connectMotion.hidden = connected || !pending;
+  connectMotion.disabled = !online || !pending || connectingMotion || motion.phase !== "standby";
+  connectMotion.textContent = connectingMotion ? "正在连接…" : "连接步态节点";
+}
+
 function render(data) {
   online = data.online === true;
   const status = data.status || {};
@@ -133,12 +161,13 @@ function render(data) {
   motionArmError = data.motion_arm_error ?? "motion_unavailable";
   motionArmOnceError = data.motion_arm_once_error ?? motionArmError;
   motionStopAvailable = data.motion_stop_available === true;
+  renderMotionLink(motion);
   renderStride(motion);
   byId("connection").classList.toggle("online", online);
   byId("connection-label").textContent = online ? "机器人已连接" : "等待机器人";
   byId("mode").textContent = status.mode ? label(status.mode) : "等待数据";
   byId("distance").textContent = numeric(target.distance_m, 2, " m");
-  byId("track").textContent = Number.isInteger(target.track_id) ? "#" + target.track_id : "—";
+  byId("track").textContent = status.enabled && Number.isInteger(target.track_id) ? "#" + target.track_id : "—";
   byId("latency").textContent = numeric(status.latency_ms, 0, " ms");
   byId("tracking").textContent = online ? (status.enabled ? "运行中" : "待命") : "—";
   byId("decision").textContent = label(status.decision);
@@ -146,12 +175,22 @@ function render(data) {
   const motionStop = ["waiting_for_depth", "waiting_for_target", "recovering", "stopping", "stop_unconfirmed", "estop"].includes(motion.phase)
     || (motion.phase === "standby" && motion.reason && motion.reason !== "startup");
   const motionHold = motion.phase === "armed" && motion.action === "hold" && motion.reason;
-  const reason = motionStop || motionHold ? motion.reason : status.stop_reason;
+  const trackingInStandby = motion.phase === "standby" && status.enabled
+    && ["startup", "operator_stop", "operator_end"].includes(motion.reason);
+  const trackWait = (motion.phase === "waiting_for_target" || trackingInStandby) && status.stop_reason;
+  const reason = !trackWait && (motionStop || motionHold) ? motion.reason : status.stop_reason;
   byId("stop-reason").textContent = label(reason);
   const motionAction = motion.action && motion.action !== "none" ? " · " + label(motion.action) : "";
-  byId("motion").textContent = motion.phase ? label(motion.phase) + motionAction : (online ? "未启用" : "—");
+  byId("motion").textContent = motion.connection_pending && motion.phase === "standby"
+    ? "等待连接" : motion.phase ? label(motion.phase) + motionAction : (online ? "未启用" : "—");
   let motionHint = "";
-  if (online && motionArmError && motionArmError !== "motion_busy") {
+  if (online && status.stop_reason === "target_reselect" && ["waiting_for_target", "standby"].includes(motion.phase)) {
+    motionHint = motion.phase === "standby"
+      ? "点击「释放目标」，让原目标居中，再点「开始识别」"
+      : "先停止跟随，待步态停止后释放目标，再重新开始识别";
+  } else if (online && status.mode === "observe" && !data.motion) {
+    motionHint = "观察模式仅支持识别，请使用按需连接配置启动控制台";
+  } else if (online && motionArmError && motionArmError !== "motion_busy") {
     motionHint = label(motionArmError);
   } else if (online && !motionArmError && motionArmOnceError === "target_depth_required") {
     motionHint = "可先开启持续跟随，深度恢复后才会发步";
@@ -279,6 +318,23 @@ commands.forEach((button) => button.addEventListener("click", async () => {
     feedback("tracking-feedback", labels[error.message] || label("request_failed"), true);
   }
 }));
+
+connectMotion.addEventListener("click", async () => {
+  if (connectMotion.disabled || connectingMotion) return;
+  connectingMotion = true;
+  connectMotion.disabled = true;
+  connectMotion.textContent = "正在连接…";
+  feedback("tracking-feedback", "正在检查 BodyHub 状态…");
+  try {
+    await post("/api/motion/connect", {});
+    feedback("tracking-feedback", "步态节点已连接，未启动跟随");
+  } catch (error) {
+    feedback("tracking-feedback", labels[error.message] || label("request_failed"), true);
+  } finally {
+    connectingMotion = false;
+    // The next status poll confirms the link before enabling any controls.
+  }
+});
 
 motionCommands.forEach((button) => button.addEventListener("click", async () => {
   if (button.disabled) return;

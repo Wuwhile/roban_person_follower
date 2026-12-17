@@ -9,6 +9,11 @@ from .motion_policy import Corridor, FollowMotion, Intent
 
 
 FORWARD_BUFFER_STEPS = 2
+MAX_ARC_STEPS = 3
+REPEAT_FRAME_GAP_S = .12
+ARC_CLEARANCE_M = 0.12
+START_DEPTH_STABLE_S = 0.25
+START_DEPTH_GAP_S = 0.15
 FORWARD_STEERING_LOOKAHEAD_S = 0.5
 RANGE_TREND_MIN_S = 0.18
 RANGE_TREND_MAX_S = 0.45
@@ -43,12 +48,7 @@ class MotionSession:
         self.last_depth_at = None
         self.depth_paused = False
         self.steps = 0
-        self.step_since = None
-        self.step_is_turn = False
-        self.forward_since = None
-        self.forward_commands = 0
-        self.forward_bearing = None
-        self.forward_draining = False
+        self.clear_gait()
         self.range_samples = deque(maxlen=24)
         self.ready_hold_until = None
         self.resuming_from_hold = False
@@ -99,6 +99,7 @@ class MotionSession:
         self.policy = FollowMotion(self.cfg, self.near_m, self.far_m)
         self.last_depth_at = sample.received
         self.depth_paused = False
+        self.start_depth_retry_used = self.waiting_stable_depth = False
         self.range_samples.clear()
         self.ready_hold_until = None
         self.resuming_from_hold = False
@@ -207,8 +208,10 @@ class MotionSession:
 
     def clear_gait(self):
         self.step_since = self.wait_since = self.forward_since = None
-        self.step_is_turn = False
-        self.forward_commands = 0
+        self.step_turn_deg = self.repeat_turn_deg = 0.0
+        self.repeat_first = self.repeat_last = None
+        self.recheck_turn = False
+        self.forward_commands = self.arc_steps = 0
         self.forward_bearing = None
         self.forward_draining = False
 
@@ -216,6 +219,9 @@ class MotionSession:
         if sample.distance_m is None:
             self.range_samples.clear()
         elif not self.range_samples or sample.received > self.range_samples[-1][0]:
+            if (self.waiting_stable_depth and self.range_samples
+                    and sample.received - self.range_samples[-1][0] > START_DEPTH_GAP_S):
+                self.range_samples.clear()
             self.range_samples.append((sample.received, sample.distance_m))
 
     def range_rate(self, sample):
@@ -248,6 +254,13 @@ class MotionSession:
         except _WalkingDeferred as hold:
             self.report("armed", "hold", str(hold))
             return
+        # The blocking transition may outlast the entire depth grace period.
+        # Only carry a real sensor timestamp, never the pose completion time.
+        latest, revoked = self.inputs()
+        if (not revoked and latest is not None and latest.track_id == self.track_id
+                and latest.depth_stamp is not None and self.last_depth_at is not None
+                and self.last_depth_at < latest.depth_stamp <= latest.received <= self.clock()):
+            self.last_depth_at = latest.depth_stamp
         self.walking = True
         self.wait_since = self.ready_hold_until = None
         self.range_samples.clear()
@@ -287,6 +300,7 @@ class MotionSession:
             if self.walking and (not sample.corridor.visible or sample.corridor.blocked):
                 self.stop("obstacle" if sample.corridor.blocked else "forward_coverage_lost")
                 return
+            self.repeat_turn_deg = 0.0
             if self.target_missing_since is None:
                 # A gap breaks the evidence for a turn or a change of stride.
                 self.policy = FollowMotion(self.cfg, self.near_m, self.far_m)
@@ -405,7 +419,22 @@ class MotionSession:
                     self.stop(reason)
                 return
 
+        if self.recheck_turn and sample is not None and self.frame_after_settle(sample):
+            # Ignore the old pivot direction and any head sway during settling.
+            self.policy.reset_turn()
+            self.recheck_turn = False
         intent = self.motion_intent(now, sample)
+        # Before the first command only, return to confirmed standing instead of
+        # retrying in the walking pose. A second timeout ends the session.
+        if (intent.reason == "target_depth_timeout" and not self.once and self.steps == 0
+                and self.depth_paused and not self.start_depth_retry_used
+                and sample.corridor.visible and not sample.corridor.blocked):
+            self.audit_motion_authority(now)
+            self.stand("waiting_for_target_depth", restore_pitch=False)
+            self.restore_pitch_after_loss = bool(self.cfg.walk_head_pitch_deg)
+            self.start_depth_retry_used = self.waiting_stable_depth = True
+            self.policy.reset_turn()
+            return
         hold_too_close = intent.reason == "too_close" and not self.once
         if intent.action == "stop" and not hold_too_close:
             self.stop(intent.reason)
@@ -434,10 +463,15 @@ class MotionSession:
                 self.update_forward_stream(now, sample, intent)
                 return
             if self.device.gait_finished(self.step_since):
-                if self.step_is_turn:
+                turned = self.step_turn_deg
+                self.clear_gait()
+                if turned:
                     self.pose_since = self.clock()
                     self.range_samples.clear()
-                self.clear_gait()
+                    if not self.cfg.head_tracking:
+                        self.recheck_turn = bool(self.cfg.arc_limit_deg or self.cfg.repeat_turn_confirm_s)
+                        if self.cfg.repeat_turn_confirm_s and not self.once and not self.depth_paused:
+                            self.repeat_turn_deg = turned
                 if not self.depth_paused:
                     self.report("armed", "step_complete")
                 if self.once:
@@ -447,8 +481,20 @@ class MotionSession:
                 self.handle_feedback_timeout(now)
             return
 
+        if self.repeat_turn_deg and self.confirm_repeat(now, sample):
+            self.send_gait(now, sample, Intent("turn", self.repeat_turn_deg), stream=False, repeat=True)
+            return
         if self.depth_paused or not self.frame_after_settle(sample):
             return
+        if self.waiting_stable_depth:
+            if not sample.corridor.visible or sample.corridor.blocked:
+                self.stop("obstacle" if sample.corridor.blocked else "forward_coverage_lost")
+                return
+            if (now - sample.received >= self.cfg.target_depth_grace_s
+                    or sample.received - self.range_samples[0][0] < START_DEPTH_STABLE_S):
+                self.report("armed", "hold", "waiting_for_target_depth")
+                return
+            self.waiting_stable_depth = False
         if intent.action in ("head", "hold"):
             self.wait_since = None
             if intent.reason == "turn_pending":
@@ -495,6 +541,20 @@ class MotionSession:
         return (intent.action == "forward"
                 and self.predicted_stop_distance(sample) > self.far_m + FORWARD_BUFFER_STEPS * self.cfg.forward_step_m)
 
+    def stream_intent(self, sample, intent):
+        # Try a bounded arc only inside an already moving forward stream.
+        cfg = self.cfg
+        if (not cfg.arc_limit_deg or not cfg.forward_yaw_max_deg or cfg.head_tracking
+                or self.forward_since is None or self.forward_draining or self.arc_steps >= MAX_ARC_STEPS
+                or not (intent.action == "turn" or intent.reason == "turn_pending")
+                or abs(sample.bearing_deg + self.head) > cfg.arc_limit_deg
+                or not sample.corridor.visible or sample.corridor.blocked
+                or self.predicted_stop_distance(sample) <= self.far_m + ARC_CLEARANCE_M
+                or not self.device.gait_started(self.forward_since)):
+            return intent
+        stride = min(.02, cfg.approach_step_m or cfg.forward_step_m)
+        return Intent("forward", stride, "arc_correction")
+
     def update_forward_stream(self, now, sample, intent):
         if self.device.gait_finished(self.forward_since, after=self.step_since):
             reason = "" if self.forward_draining else "bodyhub_cycle_ended"
@@ -507,6 +567,7 @@ class MotionSession:
             return
         if self.depth_paused:
             return
+        intent = self.stream_intent(sample, intent)
         if intent.reason == "turn_pending" and self.cfg.yaw_hysteresis_deg and not self.forward_draining:
             self.report("armed", "hold", "turn_pending")
             return
@@ -560,7 +621,32 @@ class MotionSession:
         correction = min(self.cfg.forward_yaw_max_deg, max(0.0, error - 2.0) * 0.5)
         return round(copysign(correction, bearing) * self.cfg.gait_yaw_sign, 2)
 
-    def send_gait(self, now, sample, intent, stream):
+    def matches_repeat(self, now, sample):
+        # This exception to head settling is for fixed-head, in-place pivots only.
+        cfg = self.cfg
+        return (self.walking and not self.depth_paused and self.track_id is not None
+                and sample.enabled and sample.track_id == self.track_id
+                and self.pose_since < sample.received and 0 <= now-sample.received <= min(.25, cfg.perception_timeout_s)
+                and sample.corridor.visible and not sample.corridor.blocked
+                and sample.distance_m is not None and sample.distance_m > self.far_m + 1e-6
+                and sample.bearing_deg is not None and sample.bearing_deg * self.repeat_turn_deg > 0
+                and abs(sample.bearing_deg) > cfg.yaw_tolerance_deg + cfg.yaw_hysteresis_deg)
+
+    def confirm_repeat(self, now, sample):
+        # Only frames captured after the last gait finished can confirm a repeat.
+        if self.repeat_first is None and sample.received <= self.pose_since and not self.depth_paused:
+            return False
+        if (not self.matches_repeat(now, sample)
+                or (self.repeat_last is not None and not 0 <= sample.received-self.repeat_last <= REPEAT_FRAME_GAP_S)):
+            self.repeat_turn_deg = 0.0
+            self.wait_since = None
+            return False
+        if self.repeat_first is None:
+            self.repeat_first = sample.received
+        self.repeat_last = sample.received
+        return self.repeat_last-self.repeat_first >= self.cfg.repeat_turn_confirm_s
+
+    def send_gait(self, now, sample, intent, stream, *, repeat=False):
         if self.wait_since is None:
             self.wait_since = now
         elif (self.step_since is None and self.resuming_from_hold
@@ -579,12 +665,19 @@ class MotionSession:
         def authorize():
             latest, revoked_now = self.inputs()
             now = self.clock()
-            if (revoked_now or latest is None or latest.track_id != self.track_id
-                    or not self.frame_after_settle(latest) or now >= self.until):
+            if revoked_now or latest is None or latest.track_id != self.track_id or now >= self.until:
+                return False
+            if repeat:
+                return (intent.action == "turn" and intent.value == self.repeat_turn_deg
+                        and self.confirm_repeat(now, latest))
+            if not self.frame_after_settle(latest):
                 return False
             if not latest.corridor.visible or latest.corridor.blocked:
                 return False
-            if self.policy.decide(now, latest, self.head) != intent:
+            checked = self.policy.decide(now, latest, self.head)
+            if stream:
+                checked = self.stream_intent(latest, checked)
+            if checked != intent:
                 return False
             if intent.action == "forward" and self.predicted_stop_distance(latest) <= self.far_m:
                 return False
@@ -602,14 +695,18 @@ class MotionSession:
         if sent is not None:
             self.resuming_from_hold = False
             self.step_since = sent
-            self.step_is_turn = intent.action == "turn"
+            self.step_turn_deg = intent.value if intent.action == "turn" else 0.0
+            self.repeat_turn_deg = 0.0
             if stream:
                 if self.forward_since is None:
                     self.forward_since = sent
                 self.forward_commands += 1
+                self.arc_steps = self.arc_steps + 1 if intent.reason == "arc_correction" else 0
                 if self.cfg.forward_yaw_max_deg and (self.forward_bearing is None or
                         sample.received - self.forward_bearing[0] >= 0.25):
                     self.forward_bearing = (sample.received, sample.bearing_deg + self.head)
             self.steps += 1
             detail = f"{forward} m, {turn:+.2f} deg" if stream and turn else str(intent.value)
+            if intent.reason == "arc_correction":
+                detail += " (arc)"
             self.report("armed", intent.action, detail)

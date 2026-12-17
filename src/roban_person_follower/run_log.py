@@ -8,7 +8,8 @@ from time import monotonic
 FIELDS = (
     "event", "publish_ros_s", "publish_monotonic_s", "rgb_stamp_s",
     "depth_stamp_s", "sync_delta_ms", "mode", "enabled", "track_id",
-    "distance_m", "decision", "stop_reason", "latency_ms",
+    "distance_m", "decision", "stop_reason", "latency_ms", "locked_id", "visible_ids",
+    "raw_id", "reid_score", "reid_min", "reference_count", "enrollment", "match_method", "clear_frames",
 )
 
 
@@ -22,7 +23,9 @@ class RunLog:
         self.writer.writerow(FIELDS)
         self.file.flush()
 
-    def record(self, event, publish_s, mode, enabled, decision, distance, pair=None):
+    def record(self, event, publish_s, mode, enabled, decision, distance, pair=None, *,
+               locked_id=None, tracks=(), raw_id=None, reid_score=None,
+               reid_min=None, reference_count=None, enrollment=None, match_method="", clear_frames=None):
         target = decision.target
         rgb_s = pair.rgb.header.stamp.to_sec() if pair else None
         depth_s = pair.depth.header.stamp.to_sec() if pair else None
@@ -32,6 +35,8 @@ class RunLog:
             event, publish_s, monotonic(), rgb_s, depth_s, sync_ms, mode, int(enabled),
             target.track_id if target else None, distance, decision.action, decision.stop_reason,
             max(latency_ms, 0) if latency_ms is not None else None,
+            locked_id, " ".join(str(track.track_id) for track in tracks),
+            raw_id, reid_score, reid_min, reference_count, enrollment, match_method, clear_frames,
         ))
         self.file.flush()
 

@@ -42,7 +42,7 @@
       <section class="panel" aria-label="视觉状态">
         <dl class="metrics">
           <div><dt>目标距离</dt><dd id="distance">—</dd></div>
-          <div><dt>轨迹 ID</dt><dd id="track">—</dd></div>
+          <div><dt>目标 ID</dt><dd id="track">—</dd></div>
           <div><dt>感知延迟</dt><dd id="latency">—</dd></div>
         </dl>
       </section>
@@ -96,6 +96,13 @@
         <dl class="details">
           <div><dt>人体跟踪</dt><dd id="tracking">—</dd></div>
           <div><dt>停车原因</dt><dd id="stop-reason">—</dd></div>
+          <div class="motion-link">
+            <dt>步态节点</dt>
+            <dd>
+              <span id="motion-link-state" role="status">等待数据</span>
+              <button type="button" class="quiet" id="connect-motion" aria-describedby="motion-hint" disabled>连接步态节点</button>
+            </dd>
+          </div>
           <div><dt>步态状态</dt><dd id="motion">—</dd></div>
           <div><dt>已发步态</dt><dd id="steps">—</dd></div>
         </dl>

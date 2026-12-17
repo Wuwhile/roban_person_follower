@@ -153,6 +153,11 @@ button:disabled { opacity: .48; cursor: default; }
 .details div { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; padding: 9px 0; border-bottom: 1px solid var(--line); }
 .details dd { color: #253c3a; font-size: 13px; text-align: right; overflow-wrap: anywhere; }
 .actions { padding: 14px 20px 0; }
+.motion-link { align-items: center; }
+.motion-link dd { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
+#motion-link-state { color: var(--muted); }
+#motion-link-state.connected { color: var(--accent); font-weight: 650; }
+#connect-motion { padding: 7px 10px; color: var(--accent); background: var(--soft); }
 .motion-actions { padding-top: 10px; }
 .motion-actions button { flex: 1 0 auto; width: auto; }
 .motion-hint { margin: 8px 20px 0; font-size: 12px; color: #536561; }
